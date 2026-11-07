@@ -19,6 +19,14 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from app.core.backtest import run_walk_forward_backtest
+from app.core.granville_engine import (
+    RULE_DEFINITIONS,
+    SUPPORTED_MA_WINDOWS,
+    evaluate_granville_signals_timeline,
+)
+from app.core.granville_backtest import run_granville_full_backtest
+from app.core.trade_plan_risk import build_signal_trade_and_risk_plan
+from app.core.global_market_monitor import build_cross_market_dashboard
 from app.core.household_risk import (
     DEFAULT_FEE_SCHEDULE,
     DEFAULT_TRANCHE_SPECS,
@@ -26,6 +34,7 @@ from app.core.household_risk import (
     compute_portfolio_lookthrough,
 )
 from app.core.indicators import DataQualityError
+from app.core.market_time import build_provenance_envelope
 from app.core.scoring import MODEL_VERSION
 from app.services.ai_agent import generate_ai_investment_report
 from app.services.allocation_service import (
@@ -37,8 +46,12 @@ from app.services.allocation_service import (
 )
 from app.services.data_fetcher import (
     DEFAULT_WATCHLIST,
+    STOCK_CACHE_TTL,
+    STOCK_META,
+    STOCK_NAMES,
     clear_all_caches,
     fetch_market_sentiment,
+    fetch_twse_institutional_details,
     fetch_via_yahoo_api,
     get_stock_analysis,
     validate_ticker_symbol,
@@ -72,7 +85,7 @@ async def security_headers_middleware(request: Request, call_next):
         "form-action 'self'"
     )
     # 涉及個人風險設定、試算與階段狀態之 API 一律禁止公開快取
-    if any(p in request.url.path for p in ("/allocation", "/exposure", "/tranches")):
+    if any(p in request.url.path for p in ("/allocation", "/exposure", "/tranches", "/granville/risk-check")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     return response
 
@@ -430,6 +443,11 @@ def get_methodology_spec():
             "ma_20": "排序後最後 20 個有效交易日收盤價算術平均（月線），先以原始精度算乖離，顯示時四捨五入至小數點後2位。",
             "ma_50": "排序後最後 50 個有效交易日收盤價算術平均（明確命名為 50日均線）。",
             "ma_60": "排序後最後 60 個有效交易日收盤價算術平均（明確定義為 60日季線）。",
+            "ma_120": "排序後最後 120 個有效交易日收盤價算術平均（半年線）。",
+            "ma_200": "排序後最後 200 個有效交易日收盤價算術平均（年線，葛蘭碧八大法則預設均線，惟不宣稱 200 日適合所有標的）。",
+            "ma_slope": "Slope(N, k) = (MA_N(t) / MA_N(t-k) - 1) * 100%，預設 k = 5 個交易日。",
+            "dynamic_bias": "方法A：過去 252 個交易日滾動百分位數 (P5 / P95)；方法B：ATR14 標準化乖離 (Close - MA_N) / ATR14。",
+            "granville_8_rules": RULE_DEFINITIONS,
             "wilder_rsi14": "前 14 筆價格變動算術平均作為種子，後續採 Wilder 平滑 (13/14 + 1/14)。全漲=100、全跌=0、全平=50(中性非買點)、少於15筆=INSUFFICIENT_DATA。",
             "bollinger_20_2": "20個有效交易日均線加減 2 倍樣本標準差 (ddof=1)。",
         },
@@ -452,6 +470,216 @@ def get_methodology_spec():
         "fee_schedule": DEFAULT_FEE_SCHEDULE,
         "tranche_specs": DEFAULT_TRANCHE_SPECS,
         "etf_constituents_sources": OFFICIAL_ETF_CONSTITUENTS,
+    }
+
+
+class GranvilleRiskCheckBody(BaseModel):
+    ticker: str = Field(default="2330.TW")
+    ma_window: int = Field(default=200, ge=5, le=250)
+    slope_lookback_k: int = Field(default=5, ge=1, le=30)
+    slope_flat_threshold_pct: float = Field(default=0.15, ge=0.0, le=5.0)
+    breakout_confirm_days: int = Field(default=3, ge=1, le=10)
+    min_breakout_pct: float = Field(default=0.30, ge=0.0, le=5.0)
+    atr_stop_mult: float = Field(default=2.0, ge=0.5, le=10.0)
+    planned_budget_twd: float = Field(default=15000.0, ge=0.0, le=50000000.0)
+    confirmed_cash_twd: Optional[float] = Field(default=None)
+    cash_as_of_date: Optional[str] = Field(default="2026-11-05")
+    unsettled_commitments_twd: float = Field(default=0.0, ge=0.0)
+    other_reserves_twd: float = Field(default=0.0, ge=0.0)
+    emergency_fund_floor_twd: float = Field(default=450000.0, ge=0.0)
+    monthly_essential_expense_twd: float = Field(default=50000.0, ge=0.0)
+    total_investment_budget_cap_twd: float = Field(default=100000.0, ge=0.0)
+    holdings: Optional[Dict[str, int]] = Field(default=None)
+    concentration_policy: Optional[Dict[str, float]] = Field(default=None)
+    fee_schedule: Optional[Dict[str, Any]] = Field(default=None)
+
+
+@app.get("/api/v1/granville/backtest/{ticker}")
+def get_granville_backtest_api(
+    ticker: str = "2330.TW",
+    ma_window: int = Query(200, ge=5, le=250),
+    holding_days: int = Query(20, ge=3, le=120),
+    slippage_bps: int = Query(10, ge=0, le=200),
+    min_commission_twd: int = Query(1, ge=1, le=100),
+    force_refresh: bool = Query(False),
+):
+    try:
+        clean_ticker = validate_ticker_symbol(ticker)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error_code": "INVALID_TICKER", "message": str(e)})
+
+    raw = fetch_via_yahoo_api(clean_ticker, use_cache=not force_refresh, force_refresh=force_refresh, range_str="5y")
+    if not raw or not raw.get("records"):
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error_code": "STOCK_DATA_NOT_FOUND", "message": f"無法取得 {clean_ticker} 長期歷史序列"},
+        )
+
+    fs = {
+        **DEFAULT_FEE_SCHEDULE,
+        "slippage_bps": slippage_bps,
+        "min_commission_twd": min_commission_twd,
+    }
+    bt_report = run_granville_full_backtest(
+        ticker_code=clean_ticker,
+        records=raw["records"],
+        primary_ma_window=ma_window,
+        holding_horizon_days=holding_days,
+        fee_schedule=fs,
+    )
+    return {
+        "success": True,
+        "api_version": "6.0.0",
+        "granville_backtest": bt_report,
+    }
+
+
+@app.get("/api/v1/granville/{ticker}")
+def get_granville_analysis_api(
+    ticker: str = "2330.TW",
+    ma_window: int = Query(200, ge=5, le=250),
+    slope_lookback_k: int = Query(5, ge=1, le=30),
+    slope_flat_threshold_pct: float = Query(0.15, ge=0.0, le=5.0),
+    breakout_confirm_days: int = Query(3, ge=1, le=10),
+    min_breakout_pct: float = Query(0.30, ge=0.0, le=5.0),
+    atr_stop_mult: float = Query(2.0, ge=0.5, le=10.0),
+    force_refresh: bool = Query(False),
+):
+    try:
+        clean_ticker = validate_ticker_symbol(ticker)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error_code": "INVALID_TICKER", "message": str(e)})
+
+    raw = fetch_via_yahoo_api(clean_ticker, use_cache=not force_refresh, force_refresh=force_refresh, range_str="5y")
+    if not raw or not raw.get("records"):
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error_code": "STOCK_DATA_NOT_FOUND", "message": f"無法取得 {clean_ticker} 歷史序列"},
+        )
+
+    code = clean_ticker.replace(".TW", "").replace(".TWO", "")
+    name = STOCK_NAMES.get(code, code)
+    meta_info = STOCK_META.get(code, {"type": "etf" if code.startswith("00") else "stock", "category": "台股標的", "tag": "觀察標的"})
+
+    granville_snap = evaluate_granville_signals_timeline(
+        records=raw["records"],
+        ma_window=ma_window,
+        slope_lookback_k=slope_lookback_k,
+        slope_flat_threshold_pct=slope_flat_threshold_pct,
+        breakout_confirm_days=breakout_confirm_days,
+        min_breakout_pct=min_breakout_pct,
+    )
+
+    provenance = build_provenance_envelope(
+        symbol=clean_ticker,
+        as_of_date=granville_snap["as_of_date"],
+        market_ts=raw.get("market_ts"),
+        fetched_at_ts=raw["fetched_at_ts"],
+        cached_at_ts=raw["cached_at_ts"],
+        cache_ttl_sec=STOCK_CACHE_TTL,
+        data_quality_status="OK",
+        is_meta_appended=raw.get("is_meta_appended", False),
+    )
+
+    trade_plan = build_signal_trade_and_risk_plan(
+        ticker_code=code,
+        ticker_name=name,
+        asset_type=meta_info.get("type", "stock"),
+        records=raw["records"],
+        granville_snapshot=granville_snap,
+        atr_stop_mult=atr_stop_mult,
+        ledger=GLOBAL_TRANCHE_LEDGER,
+    )
+
+    return {
+        "success": True,
+        "api_version": "6.0.0",
+        "ticker": clean_ticker,
+        "code": code,
+        "name": name,
+        "asset_type": meta_info.get("type", "stock"),
+        "provenance": provenance,
+        "granville": granville_snap,
+        "trade_plan": trade_plan,
+    }
+
+
+@app.post("/api/v1/granville/risk-check")
+def post_granville_risk_check_api(body: GranvilleRiskCheckBody):
+    try:
+        clean_ticker = validate_ticker_symbol(body.ticker)
+    except ValueError as e:
+        raise AllocationValidationError("INVALID_TICKER", str(e), status_code=400)
+
+    raw = fetch_via_yahoo_api(clean_ticker, use_cache=True, range_str="5y")
+    if not raw or not raw.get("records"):
+        raise AllocationValidationError("STOCK_DATA_NOT_FOUND", f"無法取得 {clean_ticker} 行情資料", status_code=404)
+
+    code = clean_ticker.replace(".TW", "").replace(".TWO", "")
+    name = STOCK_NAMES.get(code, code)
+    meta_info = STOCK_META.get(code, {"type": "etf" if code.startswith("00") else "stock"})
+
+    granville_snap = evaluate_granville_signals_timeline(
+        records=raw["records"],
+        ma_window=body.ma_window,
+        slope_lookback_k=body.slope_lookback_k,
+        slope_flat_threshold_pct=body.slope_flat_threshold_pct,
+        breakout_confirm_days=body.breakout_confirm_days,
+        min_breakout_pct=body.min_breakout_pct,
+    )
+
+    # 並行取得預設觀察清單最新收盤價供 ETF 穿透與持股總市值計算
+    prices_map: Dict[str, float] = {code: float(raw["records"][-1]["Close"])}
+    if body.holdings:
+        for h_code in body.holdings:
+            c_clean = h_code.replace(".TW", "").strip()
+            if c_clean not in prices_map:
+                h_raw = fetch_via_yahoo_api(f"{c_clean}.TW", use_cache=True, range_str="6mo")
+                if h_raw and h_raw.get("records"):
+                    prices_map[c_clean] = float(h_raw["records"][-1]["Close"])
+
+    trade_plan = build_signal_trade_and_risk_plan(
+        ticker_code=code,
+        ticker_name=name,
+        asset_type=meta_info.get("type", "stock"),
+        records=raw["records"],
+        granville_snapshot=granville_snap,
+        atr_stop_mult=body.atr_stop_mult,
+        planned_budget_twd=body.planned_budget_twd,
+        confirmed_cash_twd=body.confirmed_cash_twd,
+        cash_as_of_date=body.cash_as_of_date,
+        unsettled_commitments_twd=body.unsettled_commitments_twd,
+        other_reserves_twd=body.other_reserves_twd,
+        emergency_fund_floor_twd=body.emergency_fund_floor_twd,
+        monthly_essential_expense_twd=body.monthly_essential_expense_twd,
+        total_investment_budget_cap_twd=body.total_investment_budget_cap_twd,
+        holdings=body.holdings,
+        concentration_policy=body.concentration_policy,
+        fee_schedule=body.fee_schedule,
+        ledger=GLOBAL_TRANCHE_LEDGER,
+        all_prices_map=prices_map,
+    )
+
+    return {
+        "success": True,
+        "api_version": "6.0.0",
+        "ticker": clean_ticker,
+        "granville": granville_snap,
+        "trade_plan": trade_plan,
+    }
+
+
+@app.get("/api/v1/global-markets")
+def get_global_markets_monitor_api(force_refresh: bool = Query(False)):
+    dashboard = build_cross_market_dashboard(
+        fetch_yahoo_fn=fetch_via_yahoo_api,
+        fetch_twse_inst_fn=fetch_twse_institutional_details,
+        force_refresh=force_refresh,
+    )
+    return {
+        "success": True,
+        "api_version": "6.0.0",
+        "global_markets": dashboard,
     }
 
 

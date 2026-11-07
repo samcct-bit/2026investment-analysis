@@ -15,7 +15,7 @@
       ]
     },
     {
-      "source": "/api/(allocation|v1/allocation|v1/exposure|v1/tranches)(.*)",
+      "source": "/api/(allocation|v1/allocation|v1/exposure|v1/tranches|v1/granville/risk-check)(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, private" }
       ]

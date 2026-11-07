@@ -117,21 +117,27 @@ def validate_ticker_symbol(ticker_symbol: str) -> str:
     return t
 
 
-def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+def fetch_via_yahoo_api(
+    symbol: str = "2330.TW",
+    use_cache: bool = True,
+    force_refresh: bool = False,
+    range_str: str = "6mo",
+) -> Optional[Dict[str, Any]]:
     """
     透過 Yahoo Finance HTTP Chart API v8 取得歷史日 K 線與 meta 報價。
-    回傳包含 records, meta, fetched_at_ts, cached_at_ts, is_meta_appended 之完整字典。
+    回傳包含 records (含 Open, High, Low, Close, AdjClose, Volume), meta, fetched_at_ts, cached_at_ts, is_meta_appended 之完整字典。
     """
     now = time.time()
-    if not force_refresh and use_cache and symbol in _RAW_SERIES_CACHE:
-        entry = _RAW_SERIES_CACHE[symbol]
+    cache_key = symbol if range_str == "6mo" else f"{symbol}::{range_str}"
+    if not force_refresh and use_cache and cache_key in _RAW_SERIES_CACHE:
+        entry = _RAW_SERIES_CACHE[cache_key]
         if now - entry["cached_at_ts"] < STOCK_CACHE_TTL:
             return {
                 **entry,
                 "records": [dict(r) for r in entry["records"]],
             }
 
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=6mo"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range={range_str}"
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -139,7 +145,7 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
         )
     }
     try:
-        res = requests.get(url, headers=headers, timeout=6)
+        res = requests.get(url, headers=headers, timeout=8)
         if res.status_code != 200:
             return None
 
@@ -150,8 +156,12 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
 
         meta = result[0].get("meta", {})
         timestamps = result[0].get("timestamp", [])
-        indicators = result[0].get("indicators", {}).get("quote", [{}])[0]
+        ind_root = result[0].get("indicators", {})
+        indicators = (ind_root.get("quote") or [{}])[0]
+        adj_list = (ind_root.get("adjclose") or [{}])[0].get("adjclose", [])
         opens = indicators.get("open", [])
+        highs = indicators.get("high", [])
+        lows = indicators.get("low", [])
         closes = indicators.get("close", [])
         volumes = indicators.get("volume", [])
 
@@ -164,13 +174,24 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
         for idx, ts in enumerate(timestamps):
             c = closes[idx] if idx < len(closes) else None
             o = opens[idx] if idx < len(opens) else None
+            h = highs[idx] if idx < len(highs) else None
+            l_val = lows[idx] if idx < len(lows) else None
+            adj_c = adj_list[idx] if idx < len(adj_list) else None
             v = volumes[idx] if idx < len(volumes) else 0
             if c is not None and isinstance(c, (int, float)) and not (c != c):  # not NaN
+                c_f = float(c)
+                o_f = float(o) if (o is not None and o == o and o > 0) else c_f
+                h_f = float(h) if (h is not None and h == h and h > 0) else max(o_f, c_f)
+                l_f = float(l_val) if (l_val is not None and l_val == l_val and l_val > 0) else min(o_f, c_f)
+                adj_f = float(adj_c) if (adj_c is not None and adj_c == adj_c and adj_c > 0) else c_f
                 dt_str = datetime.fromtimestamp(ts, tz=tz_for_date).strftime("%Y-%m-%d")
                 records.append({
                     "Date": dt_str,
-                    "Open": float(o) if (o is not None and o == o and o > 0) else float(c),
-                    "Close": float(c),
+                    "Open": o_f,
+                    "High": max(h_f, o_f, c_f),
+                    "Low": min(l_f, o_f, c_f),
+                    "Close": c_f,
+                    "AdjClose": adj_f,
                     "Volume": int(v) if (v is not None and v == v and v >= 0) else 0,
                 })
 
@@ -180,10 +201,17 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
         if mkt_ts and mkt_price and mkt_price > 0:
             latest_dt_str = datetime.fromtimestamp(int(mkt_ts), tz=tz_for_date).strftime("%Y-%m-%d")
             if not records or records[-1]["Date"] != latest_dt_str:
+                mp = float(mkt_price)
+                mo = float(meta.get("regularMarketOpen") or mp)
+                mh = float(meta.get("regularMarketDayHigh") or max(mo, mp))
+                ml = float(meta.get("regularMarketDayLow") or min(mo, mp))
                 records.append({
                     "Date": latest_dt_str,
-                    "Open": float(meta.get("regularMarketOpen") or mkt_price),
-                    "Close": float(mkt_price),
+                    "Open": mo,
+                    "High": max(mh, mo, mp),
+                    "Low": min(ml, mo, mp),
+                    "Close": mp,
+                    "AdjClose": mp,
                     "Volume": int(meta.get("regularMarketVolume") or 0),
                 })
                 is_meta_appended = True
@@ -193,6 +221,7 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
 
         payload = {
             "symbol": symbol,
+            "range": range_str,
             "records": records,
             "meta": meta,
             "market_ts": int(mkt_ts) if mkt_ts else None,
@@ -200,7 +229,7 @@ def fetch_via_yahoo_api(symbol: str = "2330.TW", use_cache: bool = True, force_r
             "cached_at_ts": now,
             "is_meta_appended": is_meta_appended,
         }
-        _RAW_SERIES_CACHE[symbol] = payload
+        _RAW_SERIES_CACHE[cache_key] = payload
         return payload
 
     except Exception as e:

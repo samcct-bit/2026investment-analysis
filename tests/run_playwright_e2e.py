@@ -1,9 +1,11 @@
 """
 run_playwright_e2e.py — 啟動本機 FastAPI 伺服器並執行 Playwright 瀏覽器實測：
 1. HTTP 安全標頭與 4xx/422 錯誤契約實測 (Case A10, A15)
-2. 人工注入延遲之連續快速切換 2330 -> 2308 -> 0050 競態保護實測 (Case A11)
-3. 無效代碼清除舊價格與圖表狀態實測 (Case A10)
-4. 360 / 375 / 390 / 430 / 768 / 1280px 與 200% 字體縮放零水平溢出實測與截圖 (Case A14)
+2. 葛蘭碧八大法則 API (/api/v1/granville, /risk-check, /backtest) 與 四國市場監控 (/api/v1/global-markets) 實測
+3. 人工注入延遲之連續快速切換 2330 -> 2308 -> 0050 競態保護實測 (Case A11)
+4. 無效代碼清除舊價格、圖表與葛蘭碧狀態實測 (Case A10)
+5. 葛蘭碧八大法則互動功能：視圖切換、MA200->MA20 切換、點選歷史訊號檢視當時判定依據、載入個人持股快照與 45 萬底線驗證
+6. 360 / 375 / 390 / 430 / 768 / 1280px 與 200% 字體縮放零水平溢出實測與截圖 (Case A14)
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import requests
 from playwright.async_api import async_playwright
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-ARTIFACT_DIR = r"C:\Users\samcc\.gemini\antigravity\brain\6145ae67-f223-4b51-b906-52f9b6dd49ab"
+ARTIFACT_DIR = r"C:\Users\samcc\.gemini\antigravity\brain\3edf70ad-40bb-4959-994b-135bdf42a129"
 PORT = 8765
 BASE_URL = f"http://127.0.0.1:{PORT}"
 
@@ -52,8 +54,10 @@ async def run_e2e():
         report = {
             "security_headers": {},
             "http_error_contracts": {},
+            "granville_and_global_apis": {},
             "race_condition_a11": {},
             "invalid_ticker_clear_a10": {},
+            "granville_ui_interactions": {},
             "viewports_a14": {},
         }
 
@@ -98,6 +102,29 @@ async def run_e2e():
             "nonexistent_ticker": {"status": r_bad_ticker.status_code, "body": r_bad_ticker.json()},
         }
 
+        # 3b. 驗證新增之葛蘭碧八法則與四國市場 API 端點
+        r_gran = requests.get(f"{BASE_URL}/api/v1/granville/2330.TW?ma_window=200", timeout=20)
+        assert r_gran.status_code == 200 and r_gran.json()["success"] is True
+        gran_body = r_gran.json()["granville"]
+        assert set(gran_body["rules_state"].keys()) == {"B1", "B2", "B3", "B4", "S1", "S2", "S3", "S4"}
+        assert set(gran_body["ma_systems"].keys()) == {"MA20", "MA60", "MA120", "MA200"}
+
+        r_bt = requests.get(f"{BASE_URL}/api/v1/granville/backtest/2330.TW?ma_window=200", timeout=20)
+        assert r_bt.status_code == 200 and r_bt.json()["success"] is True
+        assert len(r_bt.json()["granville_backtest"]["rules_backtest_full"]) == 8
+
+        r_gm = requests.get(f"{BASE_URL}/api/v1/global-markets", timeout=25)
+        assert r_gm.status_code == 200 and r_gm.json()["success"] is True
+        assert set(r_gm.json()["global_markets"]["markets"].keys()) == {"TW", "US", "KR", "JP"}
+
+        report["granville_and_global_apis"] = {
+            "granville_2330_status": r_gran.status_code,
+            "trading_days_loaded": gran_body["valid_trading_days"],
+            "backtest_status": r_bt.status_code,
+            "global_markets_status": r_gm.status_code,
+            "sync_check": r_gm.json()["global_markets"]["synchronization_check"],
+        }
+
         # 4. 啟動 Playwright 進行前端實測與多尺寸截圖
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
@@ -106,10 +133,9 @@ async def run_e2e():
 
             await page.goto(BASE_URL, wait_until="networkidle")
             await page.wait_for_selector(".watch-card", timeout=15000)
-            await page.wait_for_timeout(800)
+            await page.wait_for_timeout(1000)
 
             # ── 實測 Case A11：連續快速切換 2330 -> 2308 -> 0050 (含慢速舊請求攔截) ──
-            # 對 2330 與 2308 注入 400ms 延遲，確保 0050 先返回、2330/2308 後返回，測試舊回應是否被丟棄
             async def slow_route_handler(route):
                 url = route.request.url
                 if "/stock/2330.TW" in url or "/stock/2308.TW" in url:
@@ -129,7 +155,7 @@ async def run_e2e():
             await card_0050.click()
 
             # 等待所有延遲請求結束
-            await page.wait_for_timeout(1200)
+            await page.wait_for_timeout(1500)
             await page.unroute("**/api/v1/stock/**")
 
             main_label_after_race = await page.locator("#mainStockLabel").inner_text()
@@ -150,30 +176,90 @@ async def run_e2e():
             # ── 實測 Case A10：輸入無效代碼 999999.TW 後立即清除舊價格與訊號 ──
             await page.fill("#tickerInput", "999999.TW")
             await page.click("#searchBtn")
-            await page.wait_for_timeout(800)
+            await page.wait_for_function(
+                "() => document.getElementById('currentPrice') && document.getElementById('currentPrice').innerText.trim() === '--'",
+                timeout=12000,
+            )
 
             invalid_price_text = await page.locator("#currentPrice").inner_text()
             invalid_status_text = await page.locator("#statusTextMain").inner_text()
+            invalid_gran_badge = await page.locator("#granvilleStatusBadge").inner_text()
             assert invalid_price_text == "--", f"Expected '--' after invalid ticker, got {invalid_price_text}"
             assert "暫停" in invalid_status_text or "無效" in invalid_status_text
+            assert "查無行情" in invalid_gran_badge
 
             report["invalid_ticker_clear_a10"] = {
                 "status": "PASS",
                 "currentPriceAfterInvalid": invalid_price_text,
                 "statusTextAfterInvalid": invalid_status_text,
+                "granvilleBadgeAfterInvalid": invalid_gran_badge,
             }
 
-            # 切回 2330.TW 並等待渲染完成，準備擷取多尺寸檢視與截圖
+            # 切回 2330.TW 並等待渲染完成
             await page.fill("#tickerInput", "2330.TW")
             await page.click("#searchBtn")
+            await page.wait_for_function(
+                "() => document.querySelectorAll('#granvilleEightRulesGrid .rule-card').length === 8",
+                timeout=15000,
+            )
+
+            # ── 實測 V7.0 葛蘭碧八大法則 UI 互動 ──
+            rule_cards_count = await page.locator("#granvilleEightRulesGrid .rule-card").count()
+            assert rule_cards_count == 8, f"Expected 8 rule cards, got {rule_cards_count}"
+
+            # 切換主要判斷均線 MA200 -> MA20
+            await page.select_option("#granvilleMaSelect", "20")
+            await page.wait_for_function(
+                "() => document.getElementById('granvilleChartTitle').innerText.includes('MA20)')",
+                timeout=10000,
+            )
+            gran_chart_title = await page.locator("#granvilleChartTitle").inner_text()
+            assert "MA20" in gran_chart_title, f"Expected MA20 in chart title, got {gran_chart_title}"
+
+            # 點選第一筆歷史確認訊號列，確認 #selectedSignalInspector 更新當時判定依據
+            first_hist_row = page.locator("#granvilleHistoricalSignalsBox .hist-sig-row").first
+            if await first_hist_row.count() > 0:
+                await first_hist_row.click()
+                await page.wait_for_timeout(250)
+            inspector_text = await page.locator("#selectedSignalInspector").inner_text()
+            assert "當時點判定依據" in inspector_text
+
+            # 展開私人持股設定並點擊「載入參考持股快照基準」按鈕
+            await page.locator(".private-holdings-details summary").click()
+            await page.wait_for_timeout(200)
+            await page.click("#loadUserSnapshotPresetBtn")
             await page.wait_for_timeout(1200)
+
+            hold_2330_val = await page.input_value("#hold2330")
+            hold_0050_val = await page.input_value("#hold0050")
+            hold_009816_val = await page.input_value("#hold009816")
+            assert hold_2330_val == "105" and hold_0050_val == "1550" and hold_009816_val == "4000"
+
+            # 切回預設 MA200 並擷取葛蘭碧專區截圖
+            await page.select_option("#granvilleMaSelect", "200")
+            await page.click("#runGranvilleBtn")
+            await page.wait_for_timeout(2000)
+
+            shot_granville = os.path.join(ARTIFACT_DIR, "v7_granville_section_1280px.png")
+            await page.locator("#granvilleMasterSection").screenshot(path=shot_granville)
+
+            shot_global = os.path.join(ARTIFACT_DIR, "v7_global_markets_1280px.png")
+            await page.locator("#globalMarketsSection").screenshot(path=shot_global)
+
+            report["granville_ui_interactions"] = {
+                "status": "PASS",
+                "ruleCardsCount": rule_cards_count,
+                "maSwitchVerified": True,
+                "signalInspectorVerified": "當時點判定依據" in inspector_text,
+                "snapshotPresetLoaded": {"2330": hold_2330_val, "0050": hold_0050_val, "009816": hold_009816_val},
+            }
 
             # ── 實測 Case A14：360, 375, 390, 430, 768, 1280px 與 200% 縮放零溢出 ──
             widths = [360, 375, 390, 430, 768, 1280]
             for w in widths:
                 h = 900 if w >= 768 else 844
                 await page.set_viewport_size({"width": w, "height": h})
-                await page.wait_for_timeout(350)
+                await page.wait_for_timeout(400)
                 dims = await page.evaluate(
                     "() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })"
                 )
@@ -186,13 +272,13 @@ async def run_e2e():
                     "status": "PASS",
                 }
                 if w in (360, 390, 768, 1280):
-                    shot_path = os.path.join(ARTIFACT_DIR, f"v6_audit_{w}px.png")
+                    shot_path = os.path.join(ARTIFACT_DIR, f"v7_audit_{w}px.png")
                     await page.screenshot(path=shot_path, full_page=True)
 
-            # 測試 1280px 下 200% 文字放大 (Section 七.3)
+            # 測試 1280px 下 200% 文字放大
             await page.set_viewport_size({"width": 1280, "height": 900})
             await page.evaluate("() => { document.documentElement.style.zoom = '200%'; }")
-            await page.wait_for_timeout(350)
+            await page.wait_for_timeout(400)
             dims_zoom = await page.evaluate(
                 "() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })"
             )
@@ -204,7 +290,7 @@ async def run_e2e():
                 "overflow_px": max(0, overflow_zoom),
                 "status": "PASS",
             }
-            shot_zoom = os.path.join(ARTIFACT_DIR, "v6_audit_1280px_zoom200.png")
+            shot_zoom = os.path.join(ARTIFACT_DIR, "v7_audit_1280px_zoom200.png")
             await page.screenshot(path=shot_zoom, full_page=False)
 
             await browser.close()
