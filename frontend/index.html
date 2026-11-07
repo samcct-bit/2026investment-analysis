@@ -66,6 +66,19 @@
             </div>
         </section>
 
+        <!-- 頁面視圖切換導覽列 (100% 保留原有儀表板 + 模組化新增「葛蘭碧八法則與跨國風控系統」) -->
+        <nav class="view-mode-nav glass" aria-label="功能模組切換導覽">
+            <button type="button" id="navViewAllBtn" class="view-tab-btn active-view-tab touch-target">
+                🧭 完整整合視圖（既有 V6 儀表板 ＋ 葛蘭碧八大法則系統）
+            </button>
+            <button type="button" id="navViewGranvilleBtn" class="view-tab-btn touch-target">
+                📐 葛蘭碧八大法則 & 個人風控專頁（MA20/60/120/200・真假突破・回測・台美韓日監控）
+            </button>
+            <button type="button" id="navViewClassicBtn" class="view-tab-btn touch-target">
+                🛡️ 經典 V6 投資研究儀表板（僅顯示原有功能）
+            </button>
+        </nav>
+
         <main class="dashboard-grid">
 
             <!-- 0. 五大預設觀察標的即時總覽卡片列 (Watchlist Bar) -->
@@ -168,6 +181,48 @@
                                     <label for="maxSingleAssetPct">單一標的占總資產上限 (%)</label>
                                     <input type="number" id="maxSingleAssetPct" placeholder="未設定 (僅觀察)" min="1" max="100">
                                 </div>
+                            </div>
+                            <!-- 本機現金、股息與買賣交易異動紀錄器 (Section 八.7) -->
+                            <div class="local-ledger-box" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(148,163,184,0.25);">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                                    <strong style="font-size:0.86rem; color:#e2e8f0;">📝 本機現金／股息／持股異動快記（僅存於您的瀏覽器 localStorage）</strong>
+                                    <button type="button" id="loadUserSnapshotPresetBtn" class="mini-btn touch-target" title="載入參考持股基準並自動換算現金與股票水位">📥 載入參考持股快照基準</button>
+                                </div>
+                                <div class="hh-form-grid">
+                                    <div class="calc-field">
+                                        <label for="ledgerEventType">異動類型</label>
+                                        <select id="ledgerEventType">
+                                            <option value="DIVIDEND">💰 領取現金股息 (+現金)</option>
+                                            <option value="CASH_DEPOSIT">🏦 新增存入現金 (+現金)</option>
+                                            <option value="CASH_WITHDRAW">📤 提領現金支出 (-現金)</option>
+                                            <option value="BUY_SHARES">📈 買進持股 (+股數, -現金)</option>
+                                            <option value="SELL_SHARES">📉 賣出持股 (-股數, +現金)</option>
+                                        </select>
+                                    </div>
+                                    <div class="calc-field">
+                                        <label for="ledgerTickerSelect">標的代碼 (股息/買賣適用)</label>
+                                        <select id="ledgerTickerSelect">
+                                            <option value="2330">2330 台積電</option>
+                                            <option value="0050">0050 元大台灣50</option>
+                                            <option value="006208">006208 富邦台50</option>
+                                            <option value="009816">009816 凱基TOP50</option>
+                                            <option value="2308">2308 台達電</option>
+                                        </select>
+                                    </div>
+                                    <div class="calc-field">
+                                        <label for="ledgerSharesInput">異動股數 (買賣適用)</label>
+                                        <input type="number" id="ledgerSharesInput" value="0" min="0" step="1">
+                                    </div>
+                                    <div class="calc-field">
+                                        <label for="ledgerAmountInput">現金變動總額 (元，含稅費)</label>
+                                        <input type="number" id="ledgerAmountInput" value="0" min="0" step="100">
+                                    </div>
+                                </div>
+                                <div style="margin-top:8px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                                    <button type="button" id="recordLocalTxBtn" class="mini-btn confirm-exec-btn touch-target">➕ 寫入本機異動並更新持股/現金</button>
+                                    <span id="localTxStatusNote" style="font-size:0.8rem; color:#94a3b8;">投資期限預設：三年以上｜無融資｜家庭必要支出約 NT$50,000/月</span>
+                                </div>
+                                <div id="localTxHistoryBox" style="margin-top:8px; font-size:0.8rem; color:#cbd5e1;"></div>
                             </div>
                         </details>
 
@@ -437,6 +492,139 @@
                         <span class="guide-tag tag-compound">ETF 費用、配息與稅務法規揭露</span>
                         <h4>0050 / 006208 / 009816 官方公開說明書基準</h4>
                         <p><strong>0050</strong> 與 <strong>006208</strong> 追蹤臺灣50指數（半年配息，台積電權重約 58.87% / 57.80%）；<strong>009816</strong> 追蹤特選臺灣TOP50指數（2026年2月掛牌，台積電權重約 40.66%，採股息自動滾入淨值不配息設計）。國內成分股現金股利課稅與二代健保補充保費依投資人個人綜所稅率級距與現行法規適用，無永久免稅或保證報酬。</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================================================= -->
+            <!-- 9. 新增模組：葛蘭碧八大法則 (Granville's Eight Rules) 與個人化風控系統專區 -->
+            <!-- ========================================================================= -->
+            <section class="panel granville-section glass" id="granvilleMasterSection" aria-labelledby="granvilleMainHeading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="granvilleMainHeading" class="section-title">📐 葛蘭碧八大法則 (Granville's Eight Rules) 趨勢與個人風控決策輔助系統</h2>
+                        <p class="section-subnote">
+                            整合 MA20 / MA60 / MA120 / MA200 均線斜率、動態乖離率（過去252日百分位數 P5/P95 ＋ ATR14 標準化）、真假突破驗證、三種停損與家庭 45 萬緊急預備金底線。
+                            <strong>注意：初始預設 MA200，但不宣稱 200 日均線適合所有市場或所有標的；所有技術訊號皆屬決策輔助，非保證獲利之買賣指令。</strong>
+                        </p>
+                    </div>
+                    <span class="badge highlight-badge" id="granvilleStatusBadge">載入八大法則引擎中...</span>
+                </div>
+
+                <!-- (9.1) 均線週期與策略參數互動控制台 -->
+                <div class="granville-controls-bar">
+                    <div class="calc-field">
+                        <label for="granvilleMaSelect">📏 主要判斷均線週期 (預設 MA200)</label>
+                        <select id="granvilleMaSelect">
+                            <option value="20">MA20（20日短期趨勢 / 月線）</option>
+                            <option value="60">MA60（60日中期趨勢 / 季線）</option>
+                            <option value="120">MA120（120日中長期趨勢 / 半年線）</option>
+                            <option value="200" selected>MA200（200日長期趨勢 / 年線・預設）</option>
+                        </select>
+                    </div>
+                    <div class="calc-field">
+                        <label for="granvilleSlopeKInput">📐 斜率回看天數 k (預設 5 日)</label>
+                        <input type="number" id="granvilleSlopeKInput" value="5" min="1" max="20" step="1">
+                    </div>
+                    <div class="calc-field">
+                        <label for="granvilleFlatThreshInput">⚖️ 斜率走平容許門檻 (%)</label>
+                        <input type="number" id="granvilleFlatThreshInput" value="0.15" min="0.01" max="2.0" step="0.05">
+                    </div>
+                    <div class="calc-field">
+                        <label for="granvilleConfirmDaysInput">⏳ 突破確認天數 (日)</label>
+                        <input type="number" id="granvilleConfirmDaysInput" value="3" min="1" max="10" step="1">
+                    </div>
+                    <div class="calc-field">
+                        <label for="granvilleAtrMultInput">🛡️ ATR 停損倍數</label>
+                        <input type="number" id="granvilleAtrMultInput" value="2.0" min="0.5" max="5.0" step="0.5">
+                    </div>
+                    <div class="calc-field" style="display:flex; flex-direction:column; justify-content:flex-end; gap:6px;">
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.84rem;">
+                            <input type="checkbox" id="toggleRuleMarkersChk" checked> 顯示圖表八大法則歷史標記
+                        </label>
+                        <button type="button" id="runGranvilleBtn" class="primary-btn touch-target">🔄 套用參數並重算八法則</button>
+                    </div>
+                </div>
+
+                <!-- (9.2) K 線 (高開低收) + MA20/60/120/200 疊加圖 & 歷史訊號點選檢視器 -->
+                <div class="granville-chart-box" style="margin-top: 16px;">
+                    <div class="panel-header" style="margin-bottom: 8px;">
+                        <h3 class="sub-box-title" id="granvilleChartTitle">📊 日 K 線 (OHLC) 與 MA20 / MA60 / MA120 / MA200 疊加暨八大法則訊號標記圖</h3>
+                        <span class="badge" id="granvilleChartHint">💡 點選圖表上之 B1~B4 / S1~S4 訊號點或下方歷史列表，可檢視當時判定依據</span>
+                    </div>
+                    <div class="chart-container" style="height: 310px;">
+                        <canvas id="granvilleChartCanvas"></canvas>
+                    </div>
+                    <!-- 點選歷史訊號時顯示當時判定依據之資訊卡 -->
+                    <div id="selectedSignalInspector" class="signal-inspector-card">
+                        <span>👆 點選上方圖表標記點或下方「歷史訊號紀錄表」中的任一訊號，即可在此查看該訊號於當時交易日的完整觸發日、確認日、均線斜率、乖離率與判定依據（零未來資訊回填）。</span>
+                    </div>
+                </div>
+
+                <!-- (9.3) 四大均線方向、動態乖離率 (BIAS20/60/120/200)、252日歷史百分位數 & ATR14 標準化乖離 -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">📏 均線趨勢斜率、動態乖離率 (BIAS20 / 60 / 120 / 200) 與雙軌極端判定（方法A：252日百分位數｜方法B：ATR14標準化）</h3>
+                    <div id="granvilleMaBiasBox" class="table-scroll-wrap">
+                        載入均線與動態乖離率中...
+                    </div>
+                </div>
+
+                <!-- (9.4) 八大法則 (B1~B4 買進 / S1~S4 賣出) 最新訊號狀態矩陣 -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">🧭 葛蘭碧八大法則最新訊號狀態（未觸發 / 候選訊號 / 待確認 / 已確認 / 失效 / 歷史訊號）</h3>
+                    <div id="granvilleEightRulesGrid" class="granville-rules-grid">
+                        載入八大法則狀態中...
+                    </div>
+                </div>
+
+                <!-- (9.5) 獨立真假突破分析模組 (Breakout Validation) -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">🔍 真突破與假突破追蹤模組 (Breakout Validation：當日候選突破 / 後續確認突破 / 事後認定假突破)</h3>
+                    <div id="granvilleBreakoutBox">
+                        載入真假突破追蹤中...
+                    </div>
+                </div>
+
+                <!-- (9.6) 進場、三種停損、風險報酬比、ETF長期保護、個股三類減碼 & 個人持股資金風控提示 -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">🛡️ 進場、三種停損（結構/ATR/均線失效）、減碼評估與個人持股資金風控引擎 (Portfolio Risk Engine)</h3>
+                    <div id="granvilleTradeRiskBox">
+                        載入進出場與個人資金風控檢核中...
+                    </div>
+                </div>
+
+                <!-- (9.7) 點選檢視：歷史八大法則訊號列表 -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">📜 歷史八大法則確認訊號清單（點選任一列查看當時完整判定依據）</h3>
+                    <div id="granvilleHistoricalSignalsBox" class="table-scroll-wrap">
+                        載入歷史訊號清單中...
+                    </div>
+                </div>
+
+                <!-- (9.8) 葛蘭碧八大法則逐條歷史回測與 MA20/60/120/200 樣本內／樣本外驗證報告 -->
+                <div style="margin-top: 18px;">
+                    <h3 class="sub-box-title">📈 八大法則逐條歷史回測與 MA20 / MA60 / MA120 / MA200 樣本外驗證報告（含稅費滑價與除權息調整，零前視偏誤）</h3>
+                    <div id="granvilleBacktestBox">
+                        載入八大法則歷史回測中...
+                    </div>
+                </div>
+            </section>
+
+            <!-- ========================================================================= -->
+            <!-- 10. 新增模組：台灣、美國、韓國、日本四國股匯市交叉風險監控面板 -->
+            <!-- ========================================================================= -->
+            <section class="panel global-markets-panel glass" id="globalMarketsSection" aria-labelledby="globalMarketsHeading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="globalMarketsHeading" class="section-title">🌏 台灣、美國、韓國、日本股匯市交叉風險監控（附資料來源、時區與非同步時段提示）</h2>
+                        <p class="section-subnote">整合台股加權/櫃買/外資/台幣、美股 S&amp;P500/Nasdaq/SOX/VIX/10Y殖利率/DXY、韓股 KOSPI/韓元/三星/SK海力士、日股 Nikkei225/TOPIX/日圓。</p>
+                    </div>
+                    <span class="badge" id="globalSyncBadge">跨市場同步檢核中...</span>
+                </div>
+                <div id="globalMarketsContentBox">
+                    <div class="loading-spinner">
+                        <div class="spinner"></div>
+                        <span>正在同步台灣、美國、韓國、日本股匯市指標與時區狀態...</span>
                     </div>
                 </div>
             </section>

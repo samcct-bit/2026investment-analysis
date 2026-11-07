@@ -300,6 +300,9 @@ document.addEventListener("DOMContentLoaded", () => {
         aiReportBox.innerHTML = `<div class="error-banner-box">⛔ <strong>行情載入失敗：</strong>${escapeHtml(errorMsg)}<br>系統已清除先前標的之價格、圖表與技術訊號，並停用單一標的試算，避免誤用舊報價。</div>`;
         scoreBreakdownBox.innerHTML = "";
         calcResultsBox.innerHTML = `<div class="error-banner-box">⛔ 目前選中標的 (${escapeHtml(badTicker)}) 無有效市場行情，已停用試算功能。請輸入有效代碼（例如 2330.TW）或點選上方五大預設觀察標的。</div>`;
+        if (typeof invalidateGranvilleState === "function") {
+            invalidateGranvilleState(badTicker, errorMsg);
+        }
     }
 
     // ── 1. 載入五大預設觀察標的與市場情緒 (/api/v1/watchlist) ──
@@ -496,9 +499,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             allocActiveBadge.textContent = `當前試算標的：${data.code} ${data.name}`;
 
-            // 同步更新零股試算與回測面板
+            // 同步更新零股試算、回測面板與葛蘭碧八大法則套件
             fetchAllocationCalculation();
             fetchBacktestReport(data.ticker);
+            if (typeof fetchGranvilleSuite === "function") {
+                fetchGranvilleSuite(data.ticker, forceRefresh);
+            }
         } catch (err) {
             if (err.name === "AbortError") {
                 return; // 被新請求正常取消
@@ -1484,9 +1490,1162 @@ document.addEventListener("DOMContentLoaded", () => {
     strategySelect.addEventListener("change", () => fetchAllocationCalculation());
     modeSelect.addEventListener("change", () => fetchAllocationCalculation());
 
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 9. V7.0 葛蘭碧八大法則 (Granville's Eight Rules) 暨 台灣/美國/韓國/日本跨市場監控
+    // ═══════════════════════════════════════════════════════════════════════════
+    let granvilleChartInstance = null;
+    let currentGranvilleReqId = 0;
+    let currentGranvilleAbortCtrl = null;
+    let latestGranvilleSnapshot = null;
+    const LOCAL_TX_STORAGE_KEY = "v7_local_tx_history";
+
+    // DOM 參照
+    const navViewAllBtn = document.getElementById("navViewAllBtn");
+    const navViewGranvilleBtn = document.getElementById("navViewGranvilleBtn");
+    const navViewClassicBtn = document.getElementById("navViewClassicBtn");
+
+    const loadUserSnapshotPresetBtn = document.getElementById("loadUserSnapshotPresetBtn");
+    const ledgerEventType = document.getElementById("ledgerEventType");
+    const ledgerTickerSelect = document.getElementById("ledgerTickerSelect");
+    const ledgerSharesInput = document.getElementById("ledgerSharesInput");
+    const ledgerAmountInput = document.getElementById("ledgerAmountInput");
+    const recordLocalTxBtn = document.getElementById("recordLocalTxBtn");
+    const localTxStatusNote = document.getElementById("localTxStatusNote");
+    const localTxHistoryBox = document.getElementById("localTxHistoryBox");
+
+    const granvilleMasterSection = document.getElementById("granvilleMasterSection");
+    const granvilleStatusBadge = document.getElementById("granvilleStatusBadge");
+    const granvilleMaSelect = document.getElementById("granvilleMaSelect");
+    const granvilleSlopeKInput = document.getElementById("granvilleSlopeKInput");
+    const granvilleFlatThreshInput = document.getElementById("granvilleFlatThreshInput");
+    const granvilleConfirmDaysInput = document.getElementById("granvilleConfirmDaysInput");
+    const granvilleAtrMultInput = document.getElementById("granvilleAtrMultInput");
+    const toggleRuleMarkersChk = document.getElementById("toggleRuleMarkersChk");
+    const runGranvilleBtn = document.getElementById("runGranvilleBtn");
+
+    const granvilleChartTitle = document.getElementById("granvilleChartTitle");
+    const granvilleChartCanvas = document.getElementById("granvilleChartCanvas");
+    const selectedSignalInspector = document.getElementById("selectedSignalInspector");
+    const granvilleMaBiasBox = document.getElementById("granvilleMaBiasBox");
+    const granvilleEightRulesGrid = document.getElementById("granvilleEightRulesGrid");
+    const granvilleBreakoutBox = document.getElementById("granvilleBreakoutBox");
+    const granvilleTradeRiskBox = document.getElementById("granvilleTradeRiskBox");
+    const granvilleHistoricalSignalsBox = document.getElementById("granvilleHistoricalSignalsBox");
+    const granvilleBacktestBox = document.getElementById("granvilleBacktestBox");
+
+    const globalMarketsSection = document.getElementById("globalMarketsSection");
+    const globalSyncBadge = document.getElementById("globalSyncBadge");
+    const globalMarketsContentBox = document.getElementById("globalMarketsContentBox");
+
+    // ── 9.1 視圖模式切換 (完整視圖 / 葛蘭碧專頁 / 經典V6) ──
+    function switchDashboardViewMode(mode) {
+        const allButtons = [navViewAllBtn, navViewGranvilleBtn, navViewClassicBtn];
+        allButtons.forEach((btn) => {
+            if (btn) btn.classList.remove("active-view-tab");
+        });
+        if (mode === "granville" && navViewGranvilleBtn) navViewGranvilleBtn.classList.add("active-view-tab");
+        else if (mode === "classic" && navViewClassicBtn) navViewClassicBtn.classList.add("active-view-tab");
+        else if (navViewAllBtn) navViewAllBtn.classList.add("active-view-tab");
+
+        const classicOnlySelectors = [
+            ".metrics-section",
+            ".sentiment-panel",
+            ".main-content-row",
+            ".backtest-panel",
+            ".info-panel",
+        ];
+        classicOnlySelectors.forEach((sel) => {
+            document.querySelectorAll(sel).forEach((el) => {
+                el.classList.toggle("hidden-by-view-mode", mode === "granville");
+            });
+        });
+
+        if (granvilleMasterSection) {
+            granvilleMasterSection.classList.toggle("hidden-by-view-mode", mode === "classic");
+        }
+        if (globalMarketsSection) {
+            globalMarketsSection.classList.toggle("hidden-by-view-mode", mode === "classic");
+        }
+    }
+
+    if (navViewAllBtn) navViewAllBtn.addEventListener("click", () => switchDashboardViewMode("all"));
+    if (navViewGranvilleBtn) navViewGranvilleBtn.addEventListener("click", () => switchDashboardViewMode("granville"));
+    if (navViewClassicBtn) navViewClassicBtn.addEventListener("click", () => switchDashboardViewMode("classic"));
+
+    // ── 9.2 本機持股快照基準載入與現金/股息/買賣異動快記 ──
+    function renderLocalTxHistory() {
+        if (!localTxHistoryBox) return;
+        try {
+            const raw = localStorage.getItem(LOCAL_TX_STORAGE_KEY);
+            const list = raw ? JSON.parse(raw) : [];
+            if (!Array.isArray(list) || list.length === 0) {
+                localTxHistoryBox.textContent = "尚無本機異動紀錄（可於上方記錄股息入帳、現金增減或持股買賣）。";
+                return;
+            }
+            const recent = list.slice(-5).reverse();
+            localTxHistoryBox.innerHTML = recent.map((item) => (
+                `<div style="padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.06);">` +
+                `<span>[${escapeHtml(item.timestamp)}]</span> ` +
+                `<strong>${escapeHtml(item.label)}</strong>｜${escapeHtml(item.detail)}` +
+                `</div>`
+            )).join("");
+        } catch (err) {
+            localTxHistoryBox.textContent = "";
+        }
+    }
+
+    if (loadUserSnapshotPresetBtn) {
+        loadUserSnapshotPresetBtn.addEventListener("click", () => {
+            hold2330.value = "105";
+            hold0050.value = "1550";
+            hold006208.value = "150";
+            hold009816.value = "4000";
+            hold2308.value = "10";
+            emergencyFloorInput.value = "450000";
+            unsettledInput.value = "0";
+            otherReservesInput.value = "0";
+
+            // 依快照股票水位約 44.24% 與即時觀察清單市值動態推算參考現金（取整至千元，不硬編碼敏感數值）
+            let eqVal = 0;
+            const snapShares = { "2330": 105, "0050": 1550, "006208": 150, "009816": 4000, "2308": 10 };
+            (watchlistCache || []).forEach((w) => {
+                const sh = snapShares[w.code] || 0;
+                if (sh > 0 && Number.isFinite(Number(w.current_price))) {
+                    eqVal += Math.floor(sh * Number(w.current_price));
+                }
+            });
+            const impliedCash = eqVal > 0 ? Math.round((eqVal * (1 - 0.4424) / 0.4424) / 1000) * 1000 : 600000;
+            confirmedCashInput.value = String(impliedCash);
+
+            savePrivateConfigToStorage();
+            if (localTxStatusNote) {
+                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:105, 0050:1550, 006208:150, 009816:4000, 2308:10) 並重算風控！";
+                localTxStatusNote.style.color = "#34d399";
+            }
+            fetchAllocationCalculation();
+            if (isCurrentTickerValid) {
+                fetchGranvilleRiskCheck(activeTicker);
+            }
+        });
+    }
+
+    if (recordLocalTxBtn) {
+        recordLocalTxBtn.addEventListener("click", () => {
+            const evType = ledgerEventType ? ledgerEventType.value : "DIVIDEND";
+            const tCode = ledgerTickerSelect ? ledgerTickerSelect.value : "2330";
+            const shDelta = Math.max(0, Math.floor(Number(ledgerSharesInput ? ledgerSharesInput.value : 0) || 0));
+            const amtDelta = Math.max(0, Math.round(Number(ledgerAmountInput ? ledgerAmountInput.value : 0) || 0));
+
+            let curCash = Number(confirmedCashInput.value) || 0;
+            const holdInputMap = {
+                "2330": hold2330,
+                "0050": hold0050,
+                "006208": hold006208,
+                "009816": hold009816,
+                "2308": hold2308,
+            };
+            const targetHoldInput = holdInputMap[tCode];
+            let curShares = targetHoldInput ? (Math.floor(Number(targetHoldInput.value) || 0)) : 0;
+
+            let label = "";
+            let detail = "";
+            if (evType === "DIVIDEND") {
+                curCash += amtDelta;
+                label = `💰 領取 ${tCode} 股息`;
+                detail = `現金 +$${formatIntTwd(amtDelta)} -> $${formatIntTwd(curCash)}`;
+            } else if (evType === "CASH_DEPOSIT") {
+                curCash += amtDelta;
+                label = "🏦 新增存入現金";
+                detail = `現金 +$${formatIntTwd(amtDelta)} -> $${formatIntTwd(curCash)}`;
+            } else if (evType === "CASH_WITHDRAW") {
+                curCash = Math.max(0, curCash - amtDelta);
+                label = "📤 提領現金支出";
+                detail = `現金 -$${formatIntTwd(amtDelta)} -> $${formatIntTwd(curCash)}`;
+            } else if (evType === "BUY_SHARES") {
+                curShares += shDelta;
+                curCash = Math.max(0, curCash - amtDelta);
+                if (targetHoldInput) targetHoldInput.value = String(curShares);
+                label = `📈 買進 ${tCode}`;
+                detail = `股數 +${shDelta} (現有 ${curShares} 股)，現金 -$${formatIntTwd(amtDelta)}`;
+            } else if (evType === "SELL_SHARES") {
+                curShares = Math.max(0, curShares - shDelta);
+                curCash += amtDelta;
+                if (targetHoldInput) targetHoldInput.value = String(curShares);
+                label = `📉 賣出 ${tCode}`;
+                detail = `股數 -${shDelta} (現有 ${curShares} 股)，現金 +$${formatIntTwd(amtDelta)}`;
+            }
+
+            confirmedCashInput.value = String(curCash);
+            savePrivateConfigToStorage();
+
+            try {
+                const raw = localStorage.getItem(LOCAL_TX_STORAGE_KEY);
+                const list = raw ? JSON.parse(raw) : [];
+                list.push({
+                    timestamp: new Date().toISOString().slice(0, 16).replace("T", " "),
+                    event_type: evType,
+                    ticker: tCode,
+                    shares_delta: shDelta,
+                    amount_twd: amtDelta,
+                    label,
+                    detail,
+                });
+                localStorage.setItem(LOCAL_TX_STORAGE_KEY, JSON.stringify(list.slice(-30)));
+            } catch (err) {
+                console.warn("無法記錄本機交易歷史:", err);
+            }
+
+            renderLocalTxHistory();
+            fetchAllocationCalculation();
+            if (isCurrentTickerValid) {
+                fetchGranvilleRiskCheck(activeTicker);
+            }
+        });
+    }
+
+    // ── 9.3 當標的無效時清除葛蘭碧狀態 ──
+    function invalidateGranvilleState(badTicker, errorMsg) {
+        if (granvilleStatusBadge) {
+            granvilleStatusBadge.textContent = "⛔ 查無行情";
+        }
+        if (granvilleChartInstance) {
+            granvilleChartInstance.destroy();
+            granvilleChartInstance = null;
+        }
+        const msgHtml = `<div class="error-banner-box">⛔ <strong>無法執行葛蘭碧八法則分析 (${escapeHtml(badTicker)})：</strong>${escapeHtml(errorMsg)}</div>`;
+        if (granvilleMaBiasBox) granvilleMaBiasBox.innerHTML = msgHtml;
+        if (granvilleEightRulesGrid) granvilleEightRulesGrid.innerHTML = msgHtml;
+        if (granvilleBreakoutBox) granvilleBreakoutBox.innerHTML = msgHtml;
+        if (granvilleTradeRiskBox) granvilleTradeRiskBox.innerHTML = msgHtml;
+        if (granvilleHistoricalSignalsBox) granvilleHistoricalSignalsBox.innerHTML = msgHtml;
+        if (granvilleBacktestBox) granvilleBacktestBox.innerHTML = msgHtml;
+    }
+
+    function getGranvilleControlParams() {
+        const maWindow = parseInt(granvilleMaSelect ? granvilleMaSelect.value : "200", 10) || 200;
+        const slopeK = Math.max(1, Math.min(30, parseInt(granvilleSlopeKInput ? granvilleSlopeKInput.value : "5", 10) || 5));
+        const flatThresh = Math.max(0.01, Math.min(5.0, parseFloat(granvilleFlatThreshInput ? granvilleFlatThreshInput.value : "0.15") || 0.15));
+        const confirmDays = Math.max(1, Math.min(10, parseInt(granvilleConfirmDaysInput ? granvilleConfirmDaysInput.value : "3", 10) || 3));
+        const atrMult = Math.max(0.5, Math.min(10.0, parseFloat(granvilleAtrMultInput ? granvilleAtrMultInput.value : "2.0") || 2.0));
+        return { maWindow, slopeK, flatThresh, confirmDays, atrMult };
+    }
+
+    // ── 9.4 載入葛蘭碧八大法則完整分析套件 ──
+    async function fetchGranvilleSuite(ticker, forceRefresh = false) {
+        if (!granvilleMasterSection) return;
+        const reqId = ++currentGranvilleReqId;
+        if (currentGranvilleAbortCtrl) {
+            currentGranvilleAbortCtrl.abort();
+        }
+        currentGranvilleAbortCtrl = new AbortController();
+
+        const p = getGranvilleControlParams();
+        if (granvilleStatusBadge) {
+            granvilleStatusBadge.textContent = `${ticker}｜MA${p.maWindow} 運算中...`;
+        }
+
+        try {
+            const qs = new URLSearchParams({
+                ma_window: String(p.maWindow),
+                slope_lookback_k: String(p.slopeK),
+                slope_flat_threshold_pct: String(p.flatThresh),
+                breakout_confirm_days: String(p.confirmDays),
+                atr_stop_mult: String(p.atrMult),
+                force_refresh: forceRefresh ? "true" : "false",
+            });
+            const resp = await fetch(`/api/v1/granville/${encodeURIComponent(ticker)}?${qs.toString()}`, {
+                signal: currentGranvilleAbortCtrl.signal,
+            });
+            const result = await resp.json();
+            if (reqId !== currentGranvilleReqId) return;
+
+            if (!resp.ok || !result.success || !result.granville) {
+                invalidateGranvilleState(ticker, result.message || "無法取得葛蘭碧分析資料");
+                return;
+            }
+
+            latestGranvilleSnapshot = result;
+            const g = result.granville;
+            const confirmedList = (g.active_confirmed_signals || []).map((s) => s.rule_id);
+            if (granvilleStatusBadge) {
+                granvilleStatusBadge.textContent = confirmedList.length > 0
+                    ? `${result.code} ${result.name}｜MA${p.maWindow} 已確認：${confirmedList.join(", ")}`
+                    : `${result.code} ${result.name}｜MA${p.maWindow} 觀望/待確認 (${g.as_of_date})`;
+            }
+
+            renderGranvilleChart(result.code, result.name, g);
+            renderGranvilleMaBiasTable(g);
+            renderGranvilleEightRulesGrid(g);
+            renderGranvilleBreakoutBox(g.breakout_validation);
+            renderGranvilleHistoricalSignals(g.historical_signals || []);
+            if (result.trade_plan) {
+                renderGranvilleTradeRiskBox(result.trade_plan);
+            }
+
+            // 同步執行結合個人持股與 45萬緊急預備金底線之 POST /api/v1/granville/risk-check
+            fetchGranvilleRiskCheck(ticker);
+            // 同步執行逐條歷史回測與 MA20/60/120/200 樣本外驗證
+            fetchGranvilleBacktestReport(ticker, p.maWindow, forceRefresh);
+        } catch (err) {
+            if (err.name === "AbortError") return;
+            if (reqId !== currentGranvilleReqId) return;
+            invalidateGranvilleState(ticker, err.message || "網路異常");
+        }
+    }
+
+    // ── 9.5 渲染日 K 線 (High/Low/Close) + MA20/60/120/200 疊加與八大法則標記圖 ──
+    function renderGranvilleChart(code, name, g) {
+        if (!granvilleChartCanvas) return;
+        const series = g.chart_series || [];
+        const histSignals = g.historical_signals || [];
+        const showMarkers = toggleRuleMarkersChk ? toggleRuleMarkersChk.checked : true;
+
+        if (granvilleChartTitle) {
+            granvilleChartTitle.textContent = `📊 ${code} ${name} 日 K 高低收盤區間與 MA20 / MA60 / MA120 / MA200 疊加圖 (主判斷均線: MA${g.primary_ma_window})`;
+        }
+
+        const labels = series.map((r) => r.date);
+        const closes = series.map((r) => r.close);
+        const highs = series.map((r) => r.high);
+        const lows = series.map((r) => r.low);
+        const ma20s = series.map((r) => r.ma20);
+        const ma60s = series.map((r) => r.ma60);
+        const ma120s = series.map((r) => r.ma120);
+        const ma200s = series.map((r) => r.ma200);
+
+        // 對齊歷史訊號在圖表上的確認日座標點
+        const dateToIdx = {};
+        labels.forEach((d, idx) => { dateToIdx[d] = idx; });
+
+        const buyMarkerData = new Array(labels.length).fill(null);
+        const sellMarkerData = new Array(labels.length).fill(null);
+        const signalByChartIdx = {};
+
+        if (showMarkers) {
+            histSignals.forEach((sig) => {
+                const targetDate = sig.confirm_date || sig.trigger_date;
+                const idx = dateToIdx[targetDate];
+                if (idx !== undefined) {
+                    signalByChartIdx[idx] = sig;
+                    if (String(sig.rule_id).startsWith("B")) {
+                        buyMarkerData[idx] = closes[idx];
+                    } else {
+                        sellMarkerData[idx] = closes[idx];
+                    }
+                }
+            });
+        }
+
+        const ctx = granvilleChartCanvas.getContext("2d");
+        if (granvilleChartInstance) {
+            granvilleChartInstance.destroy();
+        }
+
+        granvilleChartInstance = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels,
+                datasets: [
+                    {
+                        label: "收盤價 (Close)",
+                        data: closes,
+                        borderColor: "#f8fafc",
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        tension: 0.1,
+                        order: 2,
+                    },
+                    {
+                        label: "日內高點 (High)",
+                        data: highs,
+                        borderColor: "rgba(148, 163, 184, 0.25)",
+                        borderWidth: 1,
+                        pointRadius: 0,
+                        fill: "+1",
+                        backgroundColor: "rgba(148, 163, 184, 0.07)",
+                        order: 6,
+                    },
+                    {
+                        label: "日內低點 (Low)",
+                        data: lows,
+                        borderColor: "rgba(148, 163, 184, 0.25)",
+                        borderWidth: 1,
+                        pointRadius: 0,
+                        fill: false,
+                        order: 6,
+                    },
+                    {
+                        label: "MA20 (短期月線)",
+                        data: ma20s,
+                        borderColor: "#38bdf8",
+                        borderWidth: g.primary_ma_window === 20 ? 2.5 : 1.3,
+                        pointRadius: 0,
+                        fill: false,
+                        order: 3,
+                    },
+                    {
+                        label: "MA60 (中期季線)",
+                        data: ma60s,
+                        borderColor: "#f59e0b",
+                        borderWidth: g.primary_ma_window === 60 ? 2.5 : 1.3,
+                        pointRadius: 0,
+                        fill: false,
+                        order: 3,
+                    },
+                    {
+                        label: "MA120 (半年線)",
+                        data: ma120s,
+                        borderColor: "#a855f7",
+                        borderWidth: g.primary_ma_window === 120 ? 2.5 : 1.3,
+                        pointRadius: 0,
+                        fill: false,
+                        order: 4,
+                    },
+                    {
+                        label: "MA200 (長期年線)",
+                        data: ma200s,
+                        borderColor: "#ec4899",
+                        borderWidth: g.primary_ma_window === 200 ? 2.6 : 1.5,
+                        pointRadius: 0,
+                        fill: false,
+                        order: 3,
+                    },
+                    {
+                        label: "買進法則確認點 (B1~B4)",
+                        data: buyMarkerData,
+                        borderColor: "#10b981",
+                        backgroundColor: "#10b981",
+                        pointStyle: "triangle",
+                        pointRadius: 7,
+                        pointHoverRadius: 9,
+                        showLine: false,
+                        order: 1,
+                    },
+                    {
+                        label: "賣出法則確認點 (S1~S4)",
+                        data: sellMarkerData,
+                        borderColor: "#ef4444",
+                        backgroundColor: "#ef4444",
+                        pointStyle: "rectRot",
+                        pointRadius: 7,
+                        pointHoverRadius: 9,
+                        showLine: false,
+                        order: 1,
+                    },
+                ],
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: "index", intersect: false },
+                onClick: (evt, elements) => {
+                    if (!elements || elements.length === 0) return;
+                    const idx = elements[0].index;
+                    if (signalByChartIdx[idx]) {
+                        inspectHistoricalSignal(signalByChartIdx[idx]);
+                    } else if (series[idx]) {
+                        const bar = series[idx];
+                        selectedSignalInspector.innerHTML = `
+                            <strong>📅 交易日 ${escapeHtml(bar.date)} 盤後快照（當日無新確認之八法則訊號）</strong>｜
+                            開盤 <code>$${formatNumber(bar.open)}</code>・最高 <code>$${formatNumber(bar.high)}</code>・最低 <code>$${formatNumber(bar.low)}</code>・收盤 <code>$${formatNumber(bar.close)}</code>｜
+                            MA20: <code>${formatNumber(bar.ma20)}</code>・MA60: <code>${formatNumber(bar.ma60)}</code>・MA120: <code>${formatNumber(bar.ma120)}</code>・MA200: <code>${formatNumber(bar.ma200)}</code>｜
+                            主均線乖離: <code>${formatNumber(bar.bias_primary)}%</code>・ATR14: <code>${formatNumber(bar.atr14)}</code>
+                        `;
+                    }
+                },
+                plugins: {
+                    legend: {
+                        display: true,
+                        labels: { color: "#cbd5e1", font: { size: 11 }, boxWidth: 12 },
+                    },
+                },
+                scales: {
+                    x: {
+                        grid: { color: "rgba(255,255,255,0.04)" },
+                        ticks: { color: "#94a3b8", font: { size: 10 }, maxTicksLimit: 10 },
+                    },
+                    y: {
+                        grid: { color: "rgba(255,255,255,0.05)" },
+                        ticks: { color: "#94a3b8", font: { size: 10 } },
+                    },
+                },
+            },
+        });
+    }
+
+    function inspectHistoricalSignal(sig) {
+        if (!selectedSignalInspector || !sig) return;
+        const dipInfo = sig.dip_metrics
+            ? `<br>📌 <strong>假突破/假跌破細節：</strong>穿越日 <code>${escapeHtml(sig.dip_metrics.break_below_date || sig.dip_metrics.break_above_date || sig.trigger_date)}</code>，` +
+              `期間最大偏離幅度 <code>${formatNumber(sig.dip_metrics.max_dip_pct ?? sig.dip_metrics.max_pop_pct, 2)}%</code>，` +
+              `恢復確認日 <code>${escapeHtml(sig.dip_metrics.recovery_date || sig.dip_metrics.drop_back_date || sig.confirm_date)}</code>，` +
+              `歷時 <code>${escapeHtml(sig.dip_metrics.trading_days_below ?? sig.dip_metrics.trading_days_above ?? "--")}</code> 個交易日。`
+            : "";
+        selectedSignalInspector.innerHTML = `
+            <div>
+                <span class="rule-code-pill">${escapeHtml(sig.rule_id)} ${escapeHtml(sig.name_zh || "")}</span>
+                <strong style="margin-left:6px; color:#f8fafc;">狀態：${escapeHtml(sig.status_zh || sig.status)}</strong>
+                <span style="margin-left:10px; color:#93c5fd;">觸發日：<code>${escapeHtml(sig.trigger_date || "--")}</code>｜確認日：<code>${escapeHtml(sig.confirm_date || "待確認")}</code>｜失效日：<code>${escapeHtml(sig.invalidated_date || "無")}</code></span>
+            </div>
+            <div style="margin-top:6px;">
+                💰 觸發價：<code>$${formatNumber(sig.price_at_trigger)}</code>｜確認收盤價：<code>$${formatNumber(sig.price_at_confirm)}</code>｜
+                確認日均線：<code>$${formatNumber(sig.ma_at_confirm)}</code>｜確認日乖離率：<code>${formatNumber(sig.bias_at_confirm_pct)}%</code>｜均線斜率：<code>${formatNumber(sig.slope_at_confirm_pct, 3)}%</code>
+            </div>
+            <div style="margin-top:4px; color:#e2e8f0;">📖 <strong>當時點判定依據（零未來價格回填）：</strong>${escapeHtml(sig.rationale_zh || "")}${dipInfo}</div>
+            ${sig.risk_warning_zh ? `<div class="rule-risk-tag" style="margin-top:6px;">⚠️ ${escapeHtml(sig.risk_warning_zh)}</div>` : ""}
+        `;
+    }
+
+    // ── 9.6 渲染四大均線斜率與雙軌動態乖離率表 (BIAS20/60/120/200 + 252日百分位 + ATR14) ──
+    function renderGranvilleMaBiasTable(g) {
+        if (!granvilleMaBiasBox) return;
+        const maSys = g.ma_systems || {};
+        const params = g.strategy_parameters || {};
+        const rows = [20, 60, 120, 200].map((w) => {
+            const item = maSys[`MA${w}`] || {};
+            const sl = item.slope_info || {};
+            const pct = item.percentile_252d || {};
+            const isPrimary = w === g.primary_ma_window;
+            const biasVal = item.bias_pct;
+            const biasClass = biasVal > 0 ? "diff-positive" : biasVal < 0 ? "diff-negative" : "";
+
+            let methodAText = "樣本不足";
+            if (pct.status === "OK" || pct.status === "PARTIAL_WARMUP_OK") {
+                const rankVal = pct.percentile_rank ?? pct.current_percentile_rank;
+                const p5Val = pct.p5_threshold_pct ?? pct.p5_threshold;
+                const p95Val = pct.p95_threshold_pct ?? pct.p95_threshold;
+                const rankStr = rankVal !== null && rankVal !== undefined ? `P${formatNumber(rankVal, 1)}` : "--";
+                const extBadge = (pct.is_extreme_positive_p95 || pct.is_extreme_high_95)
+                    ? "🔥 高於P95(極端正乖離候選)"
+                    : (pct.is_extreme_negative_p5 || pct.is_extreme_low_5)
+                        ? "❄️ 低於P5(極端負乖離候選)"
+                        : "✅ 常態區間 (P5~P95)";
+                methodAText = `當前百分位 <strong>${rankStr}</strong> (P5=${formatNumber(p5Val)}% / P95=${formatNumber(p95Val)}%)｜${extBadge}`;
+                if (pct.structural_shift_detected && pct.structural_shift_note_zh) {
+                    methodAText += `<br><span style="color:#fbbf24; font-size:11px;">⚠️ ${escapeHtml(pct.structural_shift_note_zh)}</span>`;
+                }
+            } else if (pct.structural_shift_note_zh || pct.reason_zh) {
+                methodAText = `⚠️ 樣本不足（${escapeHtml(pct.structural_shift_note_zh || pct.reason_zh)}）`;
+            }
+
+            const atrDist = item.normalized_atr_distance;
+            const methodBText = atrDist !== null && atrDist !== undefined
+                ? `<strong>${atrDist > 0 ? "+" : ""}${formatNumber(atrDist, 2)} ATR</strong> (${Math.abs(atrDist) >= (params.extreme_atr_mult || 2.5) ? "⚠️ 偏離逾極端倍數" : "常態波動內"})`
+                : "樣本不足";
+
+            return `
+                <tr style="${isPrimary ? "background:rgba(59,130,246,0.14);" : ""}">
+                    <td><strong>${escapeHtml(item.label_zh || `MA${w}`)}</strong> ${isPrimary ? '<span class="badge">主判斷均線</span>' : ""}</td>
+                    <td style="text-align:right;">${item.ma_value !== null && item.ma_value !== undefined ? "$" + formatNumber(item.ma_value, 2) : "樣本不足"}</td>
+                    <td style="text-align:right;">${sl.slope_pct !== null && sl.slope_pct !== undefined ? (sl.slope_pct > 0 ? "+" : "") + formatNumber(sl.slope_pct, 3) + "%" : "--"}</td>
+                    <td>${escapeHtml(sl.direction_zh || sl.direction_label_zh || "樣本不足")}</td>
+                    <td style="text-align:right;" class="${biasClass}">${biasVal !== null && biasVal !== undefined ? (biasVal > 0 ? "+" : "") + formatNumber(biasVal, 2) + "%" : "樣本不足"}</td>
+                    <td>${methodAText}</td>
+                    <td>${methodBText}</td>
+                </tr>
+            `;
+        }).join("");
+
+        granvilleMaBiasBox.innerHTML = `
+            <div class="exposure-summary-bar" style="margin-bottom:8px;">
+                <span>📐 斜率公式：<code>${escapeHtml(params.slope_formula || "Slope(N,k) = (MA_N(t)/MA_N(t-k) - 1)*100%")}</code> (k=${escapeHtml(params.slope_lookback_k || 5)}日，走平容許區間 ±${escapeHtml(params.slope_flat_threshold_pct || 0.15)}%)</span>
+                <span>📏 最新 ATR(14)：<strong>$${formatNumber(g.latest_atr14, 2)}</strong>｜最新收盤價：<strong>$${formatNumber(g.latest_price, 2)}</strong></span>
+            </div>
+            <table class="audit-table">
+                <thead>
+                    <tr>
+                        <th>均線週期</th>
+                        <th style="text-align:right;">均線位置</th>
+                        <th style="text-align:right;">斜率 Slope(N,k)</th>
+                        <th>趨勢方向判定</th>
+                        <th style="text-align:right;">乖離率 BIAS_N</th>
+                        <th>方法 A：過去 252 日歷史百分位數動態門檻 (P5 / P95)</th>
+                        <th>方法 B：ATR14 標準化乖離距離</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+            <div class="methodology-subnote" style="padding:8px 10px;">
+                💡 <strong>策略參數聲明：</strong>${escapeHtml(g.ma200_suitability_disclaimer_zh || "")}
+            </div>
+        `;
+    }
+
+    // ── 9.7 渲染八大法則 (B1~B4 / S1~S4) 狀態卡片 ──
+    function renderGranvilleEightRulesGrid(g) {
+        if (!granvilleEightRulesGrid) return;
+        const rulesState = g.rules_state || {};
+        const order = ["B1", "B2", "B3", "B4", "S1", "S2", "S3", "S4"];
+        granvilleEightRulesGrid.innerHTML = "";
+
+        order.forEach((rid) => {
+            const r = rulesState[rid];
+            if (!r) return;
+            const st = r.status || "UNTRIGGERED";
+            let cardClass = "rule-card";
+            if (st === "CONFIRMED") {
+                cardClass += rid.startsWith("B") ? " state-confirmed-buy" : " state-confirmed-sell";
+            } else if (st === "CANDIDATE" || st === "PENDING_CONFIRMATION") {
+                cardClass += " state-candidate";
+            } else if (st === "INVALIDATED") {
+                cardClass += " state-invalidated";
+            }
+
+            const card = document.createElement("div");
+            card.className = cardClass;
+            card.innerHTML = `
+                <div class="rule-card-head">
+                    <span class="rule-code-pill">${escapeHtml(r.rule_id)}｜${escapeHtml(r.name_zh)}</span>
+                    <span class="rule-state-badge">${escapeHtml(r.status_zh || st)}</span>
+                </div>
+                <div class="rule-dates-row">
+                    <span>觸發日: <strong>${escapeHtml(r.trigger_date || "--")}</strong></span>
+                    <span>確認日: <strong>${escapeHtml(r.confirm_date || "--")}</strong></span>
+                    <span>失效日: <strong>${escapeHtml(r.invalidated_date || "--")}</strong></span>
+                </div>
+                <div class="rule-rationale">${escapeHtml(r.rationale_zh || r.definition_zh || "")}</div>
+                ${r.risk_warning_zh ? `<div class="rule-risk-tag">⚠️ ${escapeHtml(r.risk_warning_zh)}</div>` : ""}
+            `;
+
+            if (r.trigger_date) {
+                const inspectBtn = document.createElement("button");
+                inspectBtn.type = "button";
+                inspectBtn.className = "mini-btn touch-target";
+                inspectBtn.style.marginTop = "4px";
+                inspectBtn.textContent = `🔍 在檢視器查看 ${r.rule_id} 判定細節`;
+                inspectBtn.addEventListener("click", () => {
+                    const matched = (g.historical_signals || []).filter((h) => h.rule_id === rid);
+                    if (matched.length > 0) {
+                        inspectHistoricalSignal(matched[matched.length - 1]);
+                    } else {
+                        inspectHistoricalSignal({
+                            rule_id: r.rule_id,
+                            name_zh: r.name_zh,
+                            status: r.status,
+                            status_zh: r.status_zh,
+                            trigger_date: r.trigger_date,
+                            confirm_date: r.confirm_date,
+                            invalidated_date: r.invalidated_date,
+                            rationale_zh: r.rationale_zh,
+                            risk_warning_zh: r.risk_warning_zh,
+                        });
+                    }
+                });
+                card.appendChild(inspectBtn);
+            }
+
+            granvilleEightRulesGrid.appendChild(card);
+        });
+    }
+
+    // ── 9.8 渲染獨立真假突破分析模組 (Breakout Validation) ──
+    function renderGranvilleBreakoutBox(bv) {
+        if (!granvilleBreakoutBox || !bv) return;
+        const latest = bv.latest_breakout || bv.latest_event;
+        const sumObj = bv.summary || {};
+        const recentList = (bv.events || bv.recent_events || []).slice(-12).reverse();
+
+        const rows = recentList.map((ev) => {
+            const f3 = ev.persistence_3d || (ev.persistence_tracking ? ev.persistence_tracking["3d"] : null);
+            const f5 = ev.persistence_5d || (ev.persistence_tracking ? ev.persistence_tracking["5d"] : null);
+            const f10 = ev.persistence_10d || (ev.persistence_tracking ? ev.persistence_tracking["10d"] : null);
+            const fmtTrack = (tObj) => {
+                if (!tObj || tObj.status === "PENDING_FUTURE_BARS") return "⏳ 交易日尚未走完(不預測未來)";
+                return tObj.held_direction ? "✅ 持續站穩" : (tObj.held_at_horizon_end ? "🟡 期末站回" : "❌ 跌回/穿越");
+            };
+            const brkMag = ev.breakout_pct ?? ev.breakout_magnitude_pct;
+            const slpVal = ev.ma_slope_pct ?? ev.slope_at_breakout_pct;
+            const volRatio = ev.volume_ratio;
+            const volNote = volRatio !== null && volRatio !== undefined
+                ? `量比 ${formatNumber(volRatio, 2)}x (${ev.volume_expanded_auxiliary ? "量增輔助" : "常態量能"})`
+                : "--";
+            return `
+                <tr>
+                    <td><strong>${escapeHtml(ev.breakout_date)}</strong></td>
+                    <td>${String(ev.direction).includes("UP") ? "📈 向上突破" : "📉 向下跌破"}</td>
+                    <td><strong>${escapeHtml(ev.classification_zh)}</strong></td>
+                    <td style="text-align:right;">${formatNumber(brkMag, 2)}% ${ev.exceeds_tolerance ? "✅" : "⚠️未過門檻"}</td>
+                    <td>${ev.slope_supports_direction ? "✅ 斜率支持" : "⚠️ 逆斜率"} (${formatNumber(slpVal, 3)}%)</td>
+                    <td>${escapeHtml(volNote)}</td>
+                    <td>3日:${fmtTrack(f3)}｜5日:${fmtTrack(f5)}｜10日:${fmtTrack(f10)}</td>
+                </tr>
+            `;
+        }).join("");
+
+        granvilleBreakoutBox.innerHTML = `
+            <div class="exposure-summary-bar" style="margin-bottom:10px;">
+                <span>🔍 <strong>最新突破狀態：</strong>${latest ? `${escapeHtml(latest.breakout_date)} ${escapeHtml(latest.classification_zh)} — ${escapeHtml(latest.status_reason_zh || latest.summary_zh || "")}` : "近期無穿越均線事件"}</span>
+                <span>📊 統計：後續確認突破 <strong>${sumObj.confirmed_breakouts ?? bv.confirmed_count ?? 0}</strong> 次｜事後認定假突破 <strong>${sumObj.false_breakouts_post_hoc ?? bv.false_breakout_count ?? 0}</strong> 次｜當日候選待確認 <strong>${sumObj.candidate_breakouts ?? bv.candidate_count ?? 0}</strong> 次</span>
+            </div>
+            <div class="table-scroll-wrap">
+                <table class="audit-table">
+                    <thead>
+                        <tr>
+                            <th>穿越日期</th>
+                            <th>方向</th>
+                            <th>真假突破狀態分類 (零前視偏誤)</th>
+                            <th style="text-align:right;">突破幅度</th>
+                            <th>均線斜率支持度</th>
+                            <th>量能相對變化 (僅作輔助非唯一條件)</th>
+                            <th>後續 3 / 5 / 10 交易日維持追蹤</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows || '<tr><td colspan="7">近期無穿越均線之事件紀錄</td></tr>'}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    // ── 9.9 渲染進場、三種停損、減碼與個人持股風控引擎 (POST /api/v1/granville/risk-check) ──
+    async function fetchGranvilleRiskCheck(ticker) {
+        if (!granvilleTradeRiskBox) return;
+        const cfg = getPrivateConfigFromInputs();
+        const p = getGranvilleControlParams();
+        const rawBudget = budgetInput ? budgetInput.value.trim() : "15000";
+        const plannedBudget = Number(rawBudget) > 0 ? Number(rawBudget) : 15000;
+
+        try {
+            const resp = await fetch("/api/v1/granville/risk-check", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    ticker,
+                    ma_window: p.maWindow,
+                    slope_lookback_k: p.slopeK,
+                    slope_flat_threshold_pct: p.flatThresh,
+                    breakout_confirm_days: p.confirmDays,
+                    atr_stop_mult: p.atrMult,
+                    planned_budget_twd: plannedBudget,
+                    confirmed_cash_twd: cfg.confirmed_cash_twd,
+                    cash_as_of_date: cfg.cash_as_of_date,
+                    unsettled_commitments_twd: cfg.unsettled_commitments_twd,
+                    other_reserves_twd: cfg.other_reserves_twd,
+                    emergency_fund_floor_twd: cfg.emergency_fund_floor_twd,
+                    monthly_essential_expense_twd: 50000,
+                    total_investment_budget_cap_twd: 100000,
+                    holdings: cfg.holdings,
+                    concentration_policy: cfg.concentration_policy,
+                    fee_schedule: {
+                        min_commission_twd: cfg.min_commission_twd,
+                        slippage_bps: cfg.slippage_bps,
+                    },
+                }),
+            });
+            const result = await resp.json();
+            if (!resp.ok || !result.success || !result.trade_plan) {
+                granvilleTradeRiskBox.innerHTML = `<div class="error-banner-box">無法載入風控檢核：${escapeHtml(result.message || "參數錯誤")}</div>`;
+                return;
+            }
+            renderGranvilleTradeRiskBox(result.trade_plan);
+        } catch (err) {
+            granvilleTradeRiskBox.innerHTML = `<div class="error-banner-box">風控檢核連線異常：${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    function renderGranvilleTradeRiskBox(tp) {
+        if (!granvilleTradeRiskBox || !tp) return;
+        const stops = tp.stop_loss_methods || {};
+        const s1 = stops.structure_stop || {};
+        const s2 = stops.atr_stop || {};
+        const s3 = stops.ma_invalidation_stop || {};
+        const rr = tp.risk_reward_analysis || {};
+        const loss = tp.estimated_loss_analysis || {};
+        const trim = tp.position_trim_guidance || {};
+        const pre = tp.portfolio_risk_engine || {};
+        const gate = pre.household_gate || {};
+        const lt = pre.lookthrough_exposure || {};
+        const eqVal = pre.equity_market_value_twd ?? lt.active_equity_total_twd ?? lt.equity_total_floor_twd ?? 0;
+        const eqRatio = pre.equity_ratio_pct ?? lt.equity_pct_of_total_assets ?? lt.equity_ratio_pct;
+        const cashRatio = pre.cash_ratio_pct ?? lt.cash_ratio_pct ?? (eqRatio !== null && eqRatio !== undefined ? Math.max(0, 100.0 - Number(eqRatio)) : null);
+        const tsmc = pre.tsmc_2330_direct_and_indirect || null;
+
+        const isEligible = tp.action_eligibility === "ELIGIBLE_FOR_EVALUATION";
+        const bannerClass = isEligible ? "gate-alert-ok" : "gate-alert-warn";
+
+        let trimHtml = "";
+        if (trim.asset_class === "MARKET_CAP_ETF") {
+            trimHtml = `
+                <div class="sentiment-audit-note" style="margin-top:4px;">
+                    <strong>${escapeHtml(trim.policy_banner_zh || "")}</strong><br>
+                    <span>${escapeHtml(trim.current_action_guidance_zh || "")}</span>
+                </div>
+            `;
+        } else {
+            const dims = trim.three_trim_dimensions || [];
+            trimHtml = dims.map((d) => `
+                <div style="padding:6px 8px; background:rgba(0,0,0,0.22); border-radius:6px; font-size:12px;">
+                    <div style="display:flex; justify-content:space-between; gap:8px;">
+                        <strong>${escapeHtml(d.name_zh)}</strong>
+                        <span>${escapeHtml(d.status_zh)}</span>
+                    </div>
+                    <div style="color:#94a3b8; margin-top:3px;">${escapeHtml(d.detail_zh)}</div>
+                </div>
+            `).join("");
+        }
+
+        granvilleTradeRiskBox.innerHTML = `
+            <div class="alloc-summary-banner ${bannerClass}" style="margin-bottom:12px;">
+                <div class="alloc-banner-top">
+                    <div>
+                        <h4>${escapeHtml(tp.action_eligibility_zh || "")}</h4>
+                        <p>🎯 <strong>長期投資目標相符度（預設三年以上、無融資）：</strong>${escapeHtml(tp.long_term_goal_alignment_zh || "")}</p>
+                        <p class="methodology-subnote">🚫 ${escapeHtml(tp.no_auto_order_disclaimer_zh || "")}</p>
+                    </div>
+                    <div class="alloc-totals-box">
+                        <div><span>參考進場價格 (最新收盤)：</span><strong>$${formatNumber(tp.reference_entry_price, 2)}</strong></div>
+                        <div><span>主參考停損 (${escapeHtml(tp.primary_stop_loss ? tp.primary_stop_loss.label_zh : "--")})：</span><strong style="color:#f87171;">$${formatNumber(tp.primary_stop_loss ? tp.primary_stop_loss.stop_price : null, 2)} (${formatNumber(tp.primary_stop_loss ? tp.primary_stop_loss.risk_pct : 0, 2)}%)</strong></div>
+                        <div><span>個人風控核准可執行買進預算：</span><strong style="color:${loss.approved_executable_budget_twd > 0 ? "#10b981" : "#f87171"};">$${formatIntTwd(loss.approved_executable_budget_twd)} (${loss.approved_executable_shares || 0} 股)</strong></div>
+                        <div><span>每筆預估損失 (核准股數觸停損)：</span><strong>$${formatIntTwd(loss.estimated_loss_on_approved_shares_twd)}</strong></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="trade-risk-grid">
+                <div class="trade-subcard">
+                    <h4>🛑 三種停損方法與技術面失效條件</h4>
+                    <div style="font-size:12px;"><strong>${escapeHtml(s1.name_zh || s1.label_zh || "1. 結構停損")}：</strong><code>$${formatNumber(s1.stop_price, 2)}</code> (${formatNumber(s1.distance_pct, 2)}%)<br><span style="color:#94a3b8;">${escapeHtml(s1.invalidation_rule_zh || "")}</span></div>
+                    <div style="font-size:12px;"><strong>${escapeHtml(s2.name_zh || s2.label_zh || "2. ATR 停損")}：</strong><code>$${formatNumber(s2.stop_price, 2)}</code> (${formatNumber(s2.distance_pct, 2)}%)<br><span style="color:#94a3b8;">${escapeHtml(s2.invalidation_rule_zh || "")}</span></div>
+                    <div style="font-size:12px;"><strong>${escapeHtml(s3.name_zh || s3.label_zh || "3. 均線失效停損")}：</strong><code>$${formatNumber(s3.stop_price, 2)}</code> (${formatNumber(s3.distance_pct, 2)}%)<br><span style="color:#94a3b8;">${escapeHtml(s3.invalidation_rule_zh || "")}</span></div>
+                </div>
+
+                <div class="trade-subcard">
+                    <h4>⚖️ 風險報酬比 (Risk-Reward) 與每筆預估損失</h4>
+                    <div style="font-size:12.5px;">
+                        ${rr.has_valid_target_basis
+                            ? `✅ <strong>客觀參考空間：</strong><code>$${formatNumber(rr.reference_target_price, 2)}</code>｜<strong>風險報酬比：<code>${formatNumber(rr.risk_reward_ratio, 2)} : 1</code></strong><br><span style="color:#94a3b8;">依據：${escapeHtml(rr.target_basis_zh)}</span>`
+                            : `ℹ️ <strong>不捏造目標價聲明：</strong>${escapeHtml(rr.target_basis_zh || "")}`
+                        }
+                    </div>
+                    <div style="font-size:12px; color:#cbd5e1; margin-top:6px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06);">
+                        🧮 <strong>預估損失明細：</strong>${escapeHtml(loss.note_zh || "")}
+                    </div>
+                </div>
+
+                <div class="trade-subcard">
+                    <h4>📉 減碼評估（市值型 ETF 長期保護 vs 個股三維度區分）</h4>
+                    ${trimHtml}
+                </div>
+
+                <div class="trade-subcard">
+                    <h4>🏦 個人持股與家庭安全資金風控 (Portfolio Risk Engine)</h4>
+                    <div style="font-size:12px;"><strong>家庭現金底線檢核：</strong>${escapeHtml(gate.gate_status || "--")} — ${escapeHtml(gate.reason_zh || "")}</div>
+                    <div style="font-size:12px;"><strong>持股總市值：</strong><code>$${formatIntTwd(eqVal)}</code>｜<strong>股票水位：</strong><code>${eqRatio !== null && eqRatio !== undefined ? formatNumber(eqRatio, 2) + "%" : "待輸入現金與持股"}</code>（現金比重 <code>${cashRatio !== null && cashRatio !== undefined ? formatNumber(cashRatio, 2) + "%" : "--"}</code>）</div>
+                    ${tsmc ? `<div style="font-size:12px; color:#93c5fd;">🔬 <strong>2330 台積電直接＋ETF間接總曝險：</strong>直接 $${formatIntTwd(tsmc.direct_value_twd)} ＋ 間接 $${formatIntTwd(tsmc.via_etf_value_twd)} ＝ <strong>$${formatIntTwd(tsmc.total_lookthrough_value_twd)}</strong> (占股票部位 ${formatNumber(tsmc.pct_of_equity_portfolio, 2)}%)</div>` : ""}
+                </div>
+            </div>
+        `;
+    }
+
+    // ── 9.10 渲染歷史八大法則訊號列表（支援點擊檢視當時判定依據） ──
+    function renderGranvilleHistoricalSignals(signals) {
+        if (!granvilleHistoricalSignalsBox) return;
+        const rev = (signals || []).slice().reverse();
+        if (rev.length === 0) {
+            granvilleHistoricalSignalsBox.innerHTML = `<div class="empty-holdings-hint">此均線週期下尚無歷史已確認之八大法則訊號。</div>`;
+            return;
+        }
+
+        const table = document.createElement("table");
+        table.className = "audit-table";
+        table.innerHTML = `
+            <thead>
+                <tr>
+                    <th>法則代碼與名稱</th>
+                    <th>狀態</th>
+                    <th>觸發日</th>
+                    <th>確認日</th>
+                    <th style="text-align:right;">確認收盤價</th>
+                    <th style="text-align:right;">當時均線位置</th>
+                    <th style="text-align:right;">當時乖離率</th>
+                    <th>當時判定依據摘要（點擊整列查看完整報告）</th>
+                </tr>
+            </thead>
+        `;
+        const tbody = document.createElement("tbody");
+        rev.forEach((sig) => {
+            const tr = document.createElement("tr");
+            tr.className = "hist-sig-row";
+            tr.setAttribute("tabindex", "0");
+            tr.innerHTML = `
+                <td><span class="rule-code-pill">${escapeHtml(sig.rule_id)}</span> <strong>${escapeHtml(sig.name_zh || "")}</strong></td>
+                <td>${escapeHtml(sig.status_zh || sig.status)}</td>
+                <td>${escapeHtml(sig.trigger_date || "--")}</td>
+                <td><strong>${escapeHtml(sig.confirm_date || "--")}</strong></td>
+                <td style="text-align:right;">$${formatNumber(sig.price_at_confirm, 2)}</td>
+                <td style="text-align:right;">$${formatNumber(sig.ma_at_confirm, 2)}</td>
+                <td style="text-align:right;">${formatNumber(sig.bias_at_confirm_pct, 2)}%</td>
+                <td>${escapeHtml(sig.rationale_zh || "")}</td>
+            `;
+            tr.addEventListener("click", () => inspectHistoricalSignal(sig));
+            tr.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    inspectHistoricalSignal(sig);
+                }
+            });
+            tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        granvilleHistoricalSignalsBox.innerHTML = "";
+        granvilleHistoricalSignalsBox.appendChild(table);
+    }
+
+    // ── 9.11 渲染葛蘭碧八大法則逐條歷史回測與 MA20/60/120/200 比較報告 ──
+    async function fetchGranvilleBacktestReport(ticker, maWindow, forceRefresh = false) {
+        if (!granvilleBacktestBox) return;
+        const cfg = getPrivateConfigFromInputs();
+        try {
+            const qs = new URLSearchParams({
+                ma_window: String(maWindow || 200),
+                holding_days: "20",
+                slippage_bps: String(cfg.slippage_bps || 10),
+                min_commission_twd: String(cfg.min_commission_twd || 1),
+                force_refresh: forceRefresh ? "true" : "false",
+            });
+            const resp = await fetch(`/api/v1/granville/backtest/${encodeURIComponent(ticker)}?${qs.toString()}`);
+            const result = await resp.json();
+            if (!resp.ok || !result.success || !result.granville_backtest) {
+                granvilleBacktestBox.innerHTML = `<div class="error-banner-box">無法載入八大法則回測報告</div>`;
+                return;
+            }
+            renderGranvilleBacktestPanel(result.granville_backtest);
+        } catch (err) {
+            granvilleBacktestBox.innerHTML = `<div class="error-banner-box">八大法則回測載入異常：${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    function renderGranvilleBacktestPanel(bt) {
+        if (!granvilleBacktestBox || !bt) return;
+        const fullRules = bt.rules_backtest_full || [];
+        const oosMap = {};
+        (bt.rules_backtest_out_of_sample || []).forEach((r) => { oosMap[r.rule_id] = r; });
+
+        const ruleRows = fullRules.map((r) => {
+            const oos = oosMap[r.rule_id] || {};
+            if (r.status === "INSUFFICIENT_DATA") {
+                return `
+                    <tr>
+                        <td><strong>${escapeHtml(r.rule_id)} ${escapeHtml(r.rule_name_zh || "")}</strong></td>
+                        <td colspan="8">⚠️ 樣本不足（${escapeHtml(r.reason_zh || "歷史交易日不足")}，不強行回測）</td>
+                    </tr>
+                `;
+            }
+            const oosText = oos.signal_count > 0
+                ? `${oos.signal_count} 次｜勝率 ${formatNumber(oos.win_rate_pct, 1)}% (${formatNumber(oos.avg_net_return_pct, 2)}%)`
+                : "樣本外期間無觸發";
+            return `
+                <tr>
+                    <td><strong>${escapeHtml(r.rule_id)} ${escapeHtml(r.rule_name_zh || "")}</strong></td>
+                    <td style="text-align:right;">${r.signal_count || 0} 次</td>
+                    <td style="text-align:right;">${r.win_rate_pct !== null ? formatNumber(r.win_rate_pct, 1) + "%" : "--"}</td>
+                    <td style="text-align:right; color:#10b981;">${r.avg_gain_pct !== null ? "+" + formatNumber(r.avg_gain_pct, 2) + "%" : "--"}</td>
+                    <td style="text-align:right; color:#f87171;">${r.avg_loss_pct !== null ? formatNumber(r.avg_loss_pct, 2) + "%" : "--"}</td>
+                    <td style="text-align:right; color:#f87171;">${r.max_drawdown_pct !== null ? formatNumber(r.max_drawdown_pct, 2) + "%" : "--"}</td>
+                    <td style="text-align:right;">${r.avg_holding_days !== null ? formatNumber(r.avg_holding_days, 1) + " 日" : "--"}</td>
+                    <td style="text-align:right;">${r.profit_factor !== null ? formatNumber(r.profit_factor, 2) : "--"}</td>
+                    <td>${oosText}</td>
+                </tr>
+            `;
+        }).join("");
+
+        const maCompRows = (bt.ma_windows_comparison || []).map((m) => {
+            if (m.status === "INSUFFICIENT_DATA") {
+                return `
+                    <tr>
+                        <td><strong>${escapeHtml(m.label_zh)}</strong></td>
+                        <td colspan="6">⚠️ 樣本不足：${escapeHtml(m.reason_zh || "")}</td>
+                    </tr>
+                `;
+            }
+            return `
+                <tr>
+                    <td><strong>${escapeHtml(m.label_zh)}</strong></td>
+                    <td style="text-align:right;">${m.total_buy_signals || 0} 次</td>
+                    <td style="text-align:right;">${m.combined_win_rate_pct !== null ? formatNumber(m.combined_win_rate_pct, 1) + "%" : "--"}</td>
+                    <td style="text-align:right;">${m.avg_return_per_signal_pct !== null ? formatNumber(m.avg_return_per_signal_pct, 2) + "%" : "--"}</td>
+                    <td style="text-align:right; color:#f87171;">${m.max_drawdown_pct !== null ? formatNumber(m.max_drawdown_pct, 2) + "%" : "--"}</td>
+                    <td style="text-align:right;">${m.profit_factor !== null ? formatNumber(m.profit_factor, 2) : "--"}</td>
+                    <td style="text-align:right; font-weight:700;">${m.buy_and_hold_return_pct !== null ? (m.buy_and_hold_return_pct > 0 ? "+" : "") + formatNumber(m.buy_and_hold_return_pct, 2) + "%" : "--"}</td>
+                </tr>
+            `;
+        }).join("");
+
+        const pFull = bt.periods ? bt.periods.full_period : {};
+        const pIn = bt.periods ? bt.periods.in_sample_70pct : {};
+        const pOos = bt.periods ? bt.periods.out_of_sample_30pct : {};
+        const spec = bt.execution_and_anti_leakage_spec || {};
+
+        granvilleBacktestBox.innerHTML = `
+            <div class="backtest-meta-bar">
+                <span>📅 全樣本區間：<strong>${escapeHtml(pFull.start || "--")} ~ ${escapeHtml(pFull.end || "--")} (${pFull.days || 0} 日)</strong></span>
+                <span>🧪 樣本內訓練 (70%)：<strong>${escapeHtml(pIn.start || "--")} ~ ${escapeHtml(pIn.end || "--")}</strong></span>
+                <span>🔬 樣本外驗證 (OOS 30%)：<strong>${escapeHtml(pOos.start || "--")} ~ ${escapeHtml(pOos.end || "--")}</strong></span>
+            </div>
+            <div class="table-scroll-wrap" style="margin-top:10px;">
+                <table class="audit-table">
+                    <thead>
+                        <tr>
+                            <th>八大法則 (主均線 MA${escapeHtml(bt.primary_ma_window)})</th>
+                            <th style="text-align:right;">訊號次數</th>
+                            <th style="text-align:right;">勝率 (扣成本)</th>
+                            <th style="text-align:right;">平均獲利</th>
+                            <th style="text-align:right;">平均虧損</th>
+                            <th style="text-align:right;">單筆最大回撤</th>
+                            <th style="text-align:right;">平均持有天數</th>
+                            <th style="text-align:right;">獲利因子 (PF)</th>
+                            <th>樣本外 (OOS 30%) 驗證表現</th>
+                        </tr>
+                    </thead>
+                    <tbody>${ruleRows}</tbody>
+                </table>
+            </div>
+            <h4 class="breakdown-title" style="margin-top:14px;">📊 四大均線週期 (MA20 / MA60 / MA120 / MA200) 順勢買訊 (B1~B3) 與買進持有 (Buy &amp; Hold) 績效對照</h4>
+            <div class="table-scroll-wrap">
+                <table class="audit-table">
+                    <thead>
+                        <tr>
+                            <th>均線週期</th>
+                            <th style="text-align:right;">順勢買訊總次數 (B1~B3)</th>
+                            <th style="text-align:right;">綜合勝率</th>
+                            <th style="text-align:right;">單次平均淨報酬 (${escapeHtml(bt.holding_horizon_days || 20)}日持有)</th>
+                            <th style="text-align:right;">最大回撤 (MDD)</th>
+                            <th style="text-align:right;">獲利因子 (Profit Factor)</th>
+                            <th style="text-align:right;">同期間買進持有 (Buy &amp; Hold) 還原總報酬</th>
+                        </tr>
+                    </thead>
+                    <tbody>${maCompRows}</tbody>
+                </table>
+            </div>
+            <div class="backtest-honest-note">
+                ⚖️ <strong>回測防前視偏誤與方法論揭露：</strong>
+                1. 執行時點：${escapeHtml(spec.execution_timing || "")}｜
+                2. 滾動百分位：${escapeHtml(spec.rolling_percentile_window || "")}｜
+                3. 除權息處理：${escapeHtml(spec.corporate_action_handling || "")}<br>
+                ⚠️ ${escapeHtml(spec.overfitting_disclaimer_zh || "")}
+            </div>
+        `;
+    }
+
+    // ── 9.12 台灣、美國、韓國、日本四國股匯市交叉風險監控 (/api/v1/global-markets) ──
+    async function loadGlobalMarketsMonitor(forceRefresh = false) {
+        if (!globalMarketsContentBox) return;
+        try {
+            if (globalSyncBadge) globalSyncBadge.textContent = "同步四國市場中...";
+            const resp = await fetch(`/api/v1/global-markets${forceRefresh ? "?force_refresh=true" : ""}`);
+            const result = await resp.json();
+            if (!resp.ok || !result.success || !result.global_markets) {
+                throw new Error(result.message || "無法載入跨市場監控資料");
+            }
+            renderGlobalMarketsMonitor(result.global_markets);
+        } catch (err) {
+            if (globalSyncBadge) globalSyncBadge.textContent = "跨市場同步異常";
+            globalMarketsContentBox.innerHTML = `<div class="error-banner-box">⚠️ 無法載入台美韓日市場監控：${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    function renderGlobalMarketsMonitor(gm) {
+        if (!globalMarketsContentBox || !gm) return;
+        const sync = gm.synchronization_check || {};
+        const markets = gm.markets || {};
+        const riskNotes = gm.cross_market_risk_notes_zh || [];
+
+        if (globalSyncBadge) {
+            globalSyncBadge.textContent = sync.is_same_trading_date
+                ? "✅ 四國最新交易日期一致"
+                : "⚠️ 跨市場資料時間不一致 (時區/休市差異)";
+        }
+
+        const regionOrder = [
+            { key: "TW", title: "🇹🇼 台灣市場 (TWSE / TPEx / 外資 / 台幣)", tz: "Asia/Taipei" },
+            { key: "US", title: "🇺🇸 美國市場 (S&P 500 / Nasdaq / SOX / VIX / 10Y / DXY)", tz: "America/New_York" },
+            { key: "KR", title: "🇰🇷 韓國市場 (KOSPI / USD/KRW / 三星電子 / SK海力士)", tz: "Asia/Seoul" },
+            { key: "JP", title: "🇯🇵 日本市場 (Nikkei 225 / TOPIX / USD/JPY)", tz: "Asia/Tokyo" },
+        ];
+
+        const countryCardsHtml = regionOrder.map((reg) => {
+            const items = markets[reg.key] || [];
+            const itemBoxes = items.map((it) => {
+                const pct = it.pct_change;
+                const pctStr = (pct !== null && pct !== undefined && Number.isFinite(Number(pct)))
+                    ? `${pct > 0 ? "+" : ""}${Number(pct).toFixed(2)}%`
+                    : "";
+                const pctClass = pct > 0 ? "diff-positive" : pct < 0 ? "diff-negative" : "";
+                const valStr = (it.latest_value !== null && it.latest_value !== undefined)
+                    ? `${formatNumber(it.latest_value, 2)} ${escapeHtml(it.unit || "")}`
+                    : "暫無資料";
+
+                return `
+                    <div class="gm-item-box">
+                        <div class="gm-item-top">
+                            <span class="gm-item-label">${escapeHtml(it.name_zh)} <code>${escapeHtml(it.symbol)}</code></span>
+                            <span class="gm-item-val">${valStr} <span class="${pctClass}">${pctStr}</span></span>
+                        </div>
+                        <div class="gm-item-meta">
+                            📌 來源：${escapeHtml(it.source_name || "--")}｜狀態：<strong>${escapeHtml(it.status_label_zh || it.status)}</strong><br>
+                            🕒 市場資料時間：<code>${escapeHtml(it.market_time_iso ? it.market_time_iso.slice(0, 19).replace("T", " ") : (it.as_of_date || "--"))}</code> (${escapeHtml(it.timezone)})<br>
+                            🔄 系統取得時間：<code>${escapeHtml(it.fetched_at_iso ? it.fetched_at_iso.slice(11, 19) : "--")}</code>｜更新頻率：${escapeHtml(it.update_frequency || "--")}
+                        </div>
+                    </div>
+                `;
+            }).join("");
+
+            return `
+                <div class="country-market-card">
+                    <div class="country-card-title">
+                        <span>${reg.title}</span>
+                        <span class="badge">${escapeHtml(reg.tz)}</span>
+                    </div>
+                    ${itemBoxes}
+                </div>
+            `;
+        }).join("");
+
+        globalMarketsContentBox.innerHTML = `
+            <div class="alloc-summary-banner ${sync.is_same_trading_date ? "gate-alert-ok" : "gate-alert-warn"}" style="margin-bottom:12px;">
+                <div>
+                    <h4>🕒 跨市場交易日與時區同步檢核</h4>
+                    <p>${escapeHtml(sync.warning_zh || "")}</p>
+                    <p style="margin-top:6px; color:#93c5fd;"><strong>🧭 台美韓日股匯市交叉風險判斷：</strong>${riskNotes.map((n) => escapeHtml(n)).join("；")}</p>
+                </div>
+            </div>
+            <div class="global-markets-grid">
+                ${countryCardsHtml}
+            </div>
+        `;
+    }
+
+    // 綁定葛蘭碧參數控制台按鈕
+    if (runGranvilleBtn) {
+        runGranvilleBtn.addEventListener("click", () => {
+            if (isCurrentTickerValid) {
+                fetchGranvilleSuite(activeTicker, false);
+            }
+        });
+    }
+    if (granvilleMaSelect) {
+        granvilleMaSelect.addEventListener("change", () => {
+            if (isCurrentTickerValid) {
+                fetchGranvilleSuite(activeTicker, false);
+            }
+        });
+    }
+    if (toggleRuleMarkersChk) {
+        toggleRuleMarkersChk.addEventListener("change", () => {
+            if (latestGranvilleSnapshot && latestGranvilleSnapshot.granville) {
+                renderGranvilleChart(
+                    latestGranvilleSnapshot.code,
+                    latestGranvilleSnapshot.name,
+                    latestGranvilleSnapshot.granville
+                );
+            }
+        });
+    }
+
     // ── 初始啟動流程 ──
     loadPrivateConfigFromStorage();
+    renderLocalTxHistory();
     loadTranchesState();
     loadWatchlistOverview(false);
+    loadGlobalMarketsMonitor(false);
     selectTargetTicker("2330.TW", false);
 });

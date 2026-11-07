@@ -86,6 +86,25 @@ def validate_and_sort_records(
         if close_val >= 19000101:
             raise DataQualityError("DATE_IN_PRICE_COLUMN", f"價格欄疑似混入 YYYYMMDD 日期或時間戳數值: {close_val}")
 
+        raw_open = row.get("Open") if "Open" in row else row.get("open")
+        raw_high = row.get("High") if "High" in row else row.get("high")
+        raw_low = row.get("Low") if "Low" in row else row.get("low")
+        raw_adj = row.get("AdjClose") if "AdjClose" in row else row.get("adj_close")
+
+        def _safe_pos_float(val: Any, fallback: float) -> float:
+            if val is None:
+                return fallback
+            try:
+                vf = float(val)
+                return vf if (math.isfinite(vf) and vf > 0) else fallback
+            except (ValueError, TypeError):
+                return fallback
+
+        open_val = _safe_pos_float(raw_open, close_val)
+        high_val = max(open_val, close_val, _safe_pos_float(raw_high, max(open_val, close_val)))
+        low_val = min(open_val, close_val, _safe_pos_float(raw_low, min(open_val, close_val)))
+        adj_val = _safe_pos_float(raw_adj, close_val)
+
         raw_vol = row.get("Volume") if "Volume" in row else row.get("volume", 0)
         vol_val = 0
         if raw_vol is not None:
@@ -96,16 +115,26 @@ def validate_and_sort_records(
             except (ValueError, TypeError):
                 vol_val = 0
 
+        rec_clean = {
+            "Date": dt,
+            "Open": open_val,
+            "High": high_val,
+            "Low": low_val,
+            "Close": close_val,
+            "AdjClose": adj_val,
+            "Volume": vol_val,
+        }
+
         if dt in seen_dates:
             duplicate_dates.append(dt)
             if duplicate_policy == "reject":
                 raise DataQualityError("DUPLICATE_DATE", f"偵測到重複交易日期: {dt}")
             elif duplicate_policy == "dedup_keep_last":
-                cleaned[seen_dates[dt]] = {"Date": dt, "Close": close_val, "Volume": vol_val}
+                cleaned[seen_dates[dt]] = rec_clean
                 continue
 
         seen_dates[dt] = len(cleaned)
-        cleaned.append({"Date": dt, "Close": close_val, "Volume": vol_val})
+        cleaned.append(rec_clean)
 
     # 依日期字串升冪排序
     cleaned.sort(key=lambda r: r["Date"])
