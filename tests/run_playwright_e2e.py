@@ -133,7 +133,28 @@ async def run_e2e():
 
             await page.goto(BASE_URL, wait_until="networkidle")
             await page.wait_for_selector(".watch-card", timeout=15000)
-            await page.wait_for_timeout(1000)
+            await page.wait_for_function(
+                "() => document.getElementById('simpleDigestHeading') && document.getElementById('simpleDigestHeading').innerText.includes('2330')",
+                timeout=15000,
+            )
+            await page.wait_for_timeout(600)
+
+            # ── 實測 V7.1 預設「簡易白話模式」介面與截圖 ──
+            simple_heading = await page.locator("#simpleDigestHeading").inner_text()
+            assert "2330" in simple_heading, f"Expected 2330 in simple heading, got {simple_heading}"
+            await page.screenshot(path=os.path.join(ARTIFACT_DIR, "v7_1_simple_mode_1280px.png"), full_page=True)
+
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await page.wait_for_timeout(300)
+            dims_sm = await page.evaluate(
+                "() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })"
+            )
+            assert dims_sm["scrollWidth"] - dims_sm["clientWidth"] <= 1, f"Simple mode mobile overflow: {dims_sm}"
+            await page.screenshot(path=os.path.join(ARTIFACT_DIR, "v7_1_simple_mode_390px.png"), full_page=True)
+
+            await page.set_viewport_size({"width": 1280, "height": 900})
+            await page.click("#navViewAllBtn")
+            await page.wait_for_timeout(400)
 
             # ── 實測 Case A11：連續快速切換 2330 -> 2308 -> 0050 (含慢速舊請求攔截) ──
             async def slow_route_handler(route):

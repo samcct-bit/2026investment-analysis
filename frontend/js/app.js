@@ -1537,40 +1537,250 @@ document.addEventListener("DOMContentLoaded", () => {
     const globalSyncBadge = document.getElementById("globalSyncBadge");
     const globalMarketsContentBox = document.getElementById("globalMarketsContentBox");
 
-    // ── 9.1 視圖模式切換 (完整視圖 / 葛蘭碧專頁 / 經典V6) ──
+    // ── 9.1 視圖模式切換 (簡易白話 / 葛蘭碧專業 / 經典V6 / 完整展開) ──
+    const navViewSimpleBtn = document.getElementById("navViewSimpleBtn");
+    const simpleDigestSection = document.getElementById("simpleDigestSection");
+    const simpleVerdictBanner = document.getElementById("simpleVerdictBanner");
+    const simpleTrafficLight = document.getElementById("simpleTrafficLight");
+    const simpleDigestHeading = document.getElementById("simpleDigestHeading");
+    const simpleVerdictReason = document.getElementById("simpleVerdictReason");
+    const simpleTrendHeadline = document.getElementById("simpleTrendHeadline");
+    const simpleTrendDesc = document.getElementById("simpleTrendDesc");
+    const simpleMiniPrices = document.getElementById("simpleMiniPrices");
+    const simpleSafetyHeadline = document.getElementById("simpleSafetyHeadline");
+    const simpleSafetyDesc = document.getElementById("simpleSafetyDesc");
+    const simpleActionHeadline = document.getElementById("simpleActionHeadline");
+    const simpleActionList = document.getElementById("simpleActionList");
+    const simpleLoadPresetBtn = document.getElementById("simpleLoadPresetBtn");
+    const simpleJumpCashBtn = document.getElementById("simpleJumpCashBtn");
+    const jumpToProViewBtn = document.getElementById("jumpToProViewBtn");
+
+    let latestTradePlanForSimple = null;
+    let latestGlobalSummaryForSimple = "台美韓日市場同步中...";
+
     function switchDashboardViewMode(mode) {
-        const allButtons = [navViewAllBtn, navViewGranvilleBtn, navViewClassicBtn];
+        const allButtons = [navViewSimpleBtn, navViewAllBtn, navViewGranvilleBtn, navViewClassicBtn];
         allButtons.forEach((btn) => {
             if (btn) btn.classList.remove("active-view-tab");
         });
-        if (mode === "granville" && navViewGranvilleBtn) navViewGranvilleBtn.classList.add("active-view-tab");
+        if (mode === "simple" && navViewSimpleBtn) navViewSimpleBtn.classList.add("active-view-tab");
+        else if (mode === "granville" && navViewGranvilleBtn) navViewGranvilleBtn.classList.add("active-view-tab");
         else if (mode === "classic" && navViewClassicBtn) navViewClassicBtn.classList.add("active-view-tab");
         else if (navViewAllBtn) navViewAllBtn.classList.add("active-view-tab");
 
+        const isSimple = mode === "simple";
+
+        // Provenance bar & heavy panels
+        const provBar = document.getElementById("globalProvenanceBar");
+        if (provBar) provBar.classList.toggle("hidden-by-view-mode", isSimple);
+
+        const hhPanel = document.querySelector(".household-panel");
+        if (hhPanel) hhPanel.classList.toggle("hidden-by-view-mode", isSimple);
+
         const classicOnlySelectors = [
             ".metrics-section",
+            ".metrics-row",
             ".sentiment-panel",
             ".main-content-row",
+            ".allocation-panel",
+            ".exposure-panel",
             ".backtest-panel",
             ".info-panel",
         ];
         classicOnlySelectors.forEach((sel) => {
             document.querySelectorAll(sel).forEach((el) => {
-                el.classList.toggle("hidden-by-view-mode", mode === "granville");
+                const hideInGranville = (mode === "granville") && ![".allocation-panel", ".exposure-panel"].includes(sel);
+                el.classList.toggle("hidden-by-view-mode", isSimple || hideInGranville);
             });
         });
 
+        if (simpleDigestSection) {
+            simpleDigestSection.classList.toggle("hidden-by-view-mode", mode === "classic");
+        }
+
         if (granvilleMasterSection) {
             granvilleMasterSection.classList.toggle("hidden-by-view-mode", mode === "classic");
+            granvilleMasterSection.classList.toggle("simple-mode-compact", isSimple);
         }
         if (globalMarketsSection) {
-            globalMarketsSection.classList.toggle("hidden-by-view-mode", mode === "classic");
+            globalMarketsSection.classList.toggle("hidden-by-view-mode", isSimple || mode === "classic");
         }
     }
 
+    function updateSimpleDigestPanel() {
+        if (!simpleDigestSection) return;
+        const snap = latestGranvilleSnapshot;
+        const tp = latestTradePlanForSimple;
+        if (!snap || !snap.granville) return;
+
+        const g = snap.granville;
+        const code = snap.code || "";
+        const name = snap.name || "";
+        const maSys = g.ma_systems || {};
+        const ma20 = maSys.MA20 || {};
+        const ma200 = maSys.MA200 || {};
+        const price = g.latest_price;
+
+        // 1. 步驟 1：走勢白話翻譯
+        const ma200Dir = ma200.slope_info ? ma200.slope_info.direction : "";
+        const ma20Bias = ma20.bias_pct;
+        const ma200Bias = ma200.bias_pct;
+        const above200 = (ma200.ma_value && price >= ma200.ma_value);
+        const above20 = (ma20.ma_value && price >= ma20.ma_value);
+
+        let trendTitle = "盤整觀察中";
+        let trendDescParts = [];
+        if (ma200.ma_value) {
+            if (above200 && ma200Dir === "RISING") {
+                trendTitle = above20 ? "長短線皆偏多（站穩月線與年線）" : "長線偏多，但短線拉回整理";
+                trendDescParts.push("長期年線 (200日) 向上，代表大方向仍偏向多頭。");
+            } else if (!above200) {
+                trendTitle = "股價低於年線（中長線偏弱整理）";
+                trendDescParts.push("目前股價位於 200 日平均成本線下方，上方套牢賣壓較重，切勿急著抄底。");
+            } else {
+                trendTitle = "股價位於年線附近震盪";
+                trendDescParts.push("目前股價在長期均線附近整理，等待明確方向。");
+            }
+        } else {
+            trendTitle = above20 ? "短線站上月線（上市天數尚不足年線）" : "短線低於月線（整理中）";
+            trendDescParts.push("此標的掛牌交易日尚不足 200 天，改以短期 20 日月線觀察走勢。");
+        }
+
+        if (ma20Bias !== null && ma20Bias !== undefined) {
+            if (ma20Bias >= 8) {
+                trendDescParts.push(`短期已高於月線 +${formatNumber(ma20Bias, 1)}%，漲幅偏快，小心過熱拉回。`);
+            } else if (ma20Bias <= -6) {
+                trendDescParts.push(`短期低於月線 ${formatNumber(ma20Bias, 1)}%，短線跌深但尚未確認止跌。`);
+            } else {
+                trendDescParts.push(`目前距離月線 ${ma20Bias > 0 ? "+" : ""}${formatNumber(ma20Bias, 1)}%，波動在正常範圍內。`);
+            }
+        }
+
+        if (simpleTrendHeadline) simpleTrendHeadline.textContent = trendTitle;
+        if (simpleTrendDesc) simpleTrendDesc.textContent = trendDescParts.join(" ");
+        if (simpleMiniPrices) {
+            simpleMiniPrices.innerHTML = `
+                <span>最新收盤價 <strong>$${formatNumber(price, 2)}</strong></span>
+                <span>月線(20日) <strong>${ma20.ma_value ? "$" + formatNumber(ma20.ma_value, 1) : "資料不足"}</strong></span>
+                <span>年線(200日) <strong>${ma200.ma_value ? "$" + formatNumber(ma200.ma_value, 1) : "資料不足"}</strong></span>
+            `;
+        }
+
+        // 2. 步驟 2：家庭 45 萬預備金安全檢查
+        let safetyOk = false;
+        let safetyTitle = "🔒 尚未填寫家庭現金";
+        let safetyDesc = "請點下方「一鍵載入參考持股與現金」或手動填寫可動用現金，系統確認留足 45 萬元底線後才會計算可買預算。";
+        if (tp && tp.portfolio_risk_engine) {
+            const pre = tp.portfolio_risk_engine;
+            const gate = pre.household_gate || {};
+            const tsmc = pre.tsmc_2330_direct_and_indirect;
+            if (gate.is_approved_for_action) {
+                safetyOk = true;
+                safetyTitle = `✅ 安全過關（本批上限 $${formatIntTwd(gate.max_allowable_outlay_twd)}）`;
+                safetyDesc = `已確認扣款後仍守住 45 萬元家庭緊急預備金底線。` +
+                    (tsmc ? `（提醒：加計 ETF 後，您目前對台積電總曝險約占股票組合 ${formatNumber(tsmc.pct_of_equity_portfolio, 1)}%）` : "");
+            } else if (gate.gate_status === "BLOCKED_BY_CASH_FLOOR") {
+                safetyTitle = "🛑 預備金不足，強制暫停買進";
+                safetyDesc = "目前可動用現金扣除買進後會低於 45 萬元家庭安全底線，系統強制將本次可執行預算設為 0 元。";
+            }
+        }
+        if (simpleSafetyHeadline) simpleSafetyHeadline.textContent = safetyTitle;
+        if (simpleSafetyDesc) simpleSafetyDesc.textContent = safetyDesc;
+
+        // 3. 步驟 3：白話行動建議 + 頂部紅黃綠燈總結論
+        const confirmedIds = (g.active_confirmed_signals || []).map((s) => s.rule_id);
+        const hasBuyB1B3 = confirmedIds.some((r) => ["B1", "B2", "B3"].includes(r));
+        const hasBuyB4 = confirmedIds.includes("B4");
+        const hasSellS1S3 = confirmedIds.some((r) => ["S1", "S2", "S3"].includes(r));
+        const hasSellS4 = confirmedIds.includes("S4");
+        const isEtf = snap.asset_type === "etf" || ["0050", "006208", "009816"].includes(code);
+
+        let light = "🟡";
+        let bannerMod = "";
+        let verdictTitle = `${code} ${name}：目前先觀望，不用急著動作`;
+        let verdictSub = "目前沒有出現需要馬上買進或賣出的確認訊號，維持原本的長期持有與定期定額紀律即可。";
+        let actionHeadline = "⏸️ 觀望等待，維持原定紀律";
+
+        if (hasBuyB1B3 && safetyOk) {
+            light = "🟢";
+            bannerMod = "verdict-green";
+            verdictTitle = `${code} ${name}：出現順勢買進機會，且家庭安全底線已過關`;
+            verdictSub = `技術面出現已確認之買進法則 (${confirmedIds.join(", ")})，且家庭 45 萬緊急預備金充足，可列入本批評估加碼名單。`;
+            actionHeadline = "✅ 可依分批預算評估分次進場";
+        } else if (hasBuyB1B3 && !safetyOk) {
+            light = "🟡";
+            verdictTitle = `${code} ${name}：雖有技術買點，但家庭現金尚未過關（暫緩買進）`;
+            verdictSub = "請先確認可動用現金是否高於 45 萬元緊急預備金底線；未通過前不建議動用資金。";
+            actionHeadline = "🔒 先確認家庭現金底線再評估";
+        } else if (hasSellS1S3) {
+            light = "🔴";
+            bannerMod = "verdict-red";
+            verdictTitle = isEtf
+                ? `${code} ${name}：短線轉弱，建議暫停加碼追價（長線核心 ETF 不必恐慌全賣）`
+                : `${code} ${name}：均線轉弱警示，暫停加碼並檢視持股比例`;
+            verdictSub = isEtf
+                ? `出現技術轉弱訊號 (${confirmedIds.join(", ")})，市值型 ETF 適合長期持有，建議先暫停額外單筆加碼即可。`
+                : `出現技術轉弱訊號 (${confirmedIds.join(", ")})，請檢視下方參考防守價與單一持股集中度。`;
+            actionHeadline = isEtf ? "🛡️ 暫停單筆加碼，長線 ETF 續抱" : "⚠️ 暫停加碼，注意風險與減碼評估";
+        } else if (hasSellS4) {
+            light = "🟡";
+            verdictTitle = `${code} ${name}：短期漲多過熱，切勿追高`;
+            verdictSub = "股價偏離均線過遠（S4 過熱警訊），長期趨勢雖未反轉，但不建議在此追價，可評估是否部分獲利了結。";
+            actionHeadline = "🌡️ 不追高，可評估小幅獲利了結";
+        } else if (hasBuyB4) {
+            light = "🟡";
+            verdictTitle = `${code} ${name}：跌深出現反彈訊號（逆勢高風險，保守者先觀望）`;
+            verdictSub = "B4 屬於下降趨勢中的短線搶反彈訊號，長期方向尚未翻多，穩健型長線投資人建議繼續等待。";
+            actionHeadline = "⚠️ 逆勢反彈風險高，長線建議續觀望";
+        }
+
+        if (simpleTrafficLight) simpleTrafficLight.textContent = light;
+        if (simpleVerdictBanner) {
+            simpleVerdictBanner.className = `simple-verdict-banner ${bannerMod}`;
+        }
+        if (simpleDigestHeading) simpleDigestHeading.textContent = verdictTitle;
+        if (simpleVerdictReason) simpleVerdictReason.textContent = verdictSub;
+        if (simpleActionHeadline) simpleActionHeadline.textContent = actionHeadline;
+
+        const stopPrice = tp && tp.primary_stop_loss ? tp.primary_stop_loss.stop_price : null;
+        const stopPct = tp && tp.primary_stop_loss ? tp.primary_stop_loss.risk_pct : null;
+        const stopLine = stopPrice
+            ? `🛡️ 參考防守價（停損線）：約 $${formatNumber(stopPrice, 2)}（距現價約 -${formatNumber(stopPct, 1)}%），跌破代表短期轉弱。`
+            : "🛡️ 參考防守價：等待完整報價後自動顯示。";
+
+        if (simpleActionList) {
+            simpleActionList.innerHTML = `
+                <li>${escapeHtml(stopLine)}</li>
+                <li>🌏 海外市場風向（台美韓日）：${escapeHtml(latestGlobalSummaryForSimple)}</li>
+                <li>📌 本工具為研究與風控輔助，絕不會自動幫您下單。</li>
+            `;
+        }
+    }
+
+    if (navViewSimpleBtn) navViewSimpleBtn.addEventListener("click", () => switchDashboardViewMode("simple"));
     if (navViewAllBtn) navViewAllBtn.addEventListener("click", () => switchDashboardViewMode("all"));
     if (navViewGranvilleBtn) navViewGranvilleBtn.addEventListener("click", () => switchDashboardViewMode("granville"));
     if (navViewClassicBtn) navViewClassicBtn.addEventListener("click", () => switchDashboardViewMode("classic"));
+
+    if (jumpToProViewBtn) {
+        jumpToProViewBtn.addEventListener("click", () => switchDashboardViewMode("all"));
+    }
+    if (simpleLoadPresetBtn) {
+        simpleLoadPresetBtn.addEventListener("click", () => {
+            if (loadUserSnapshotPresetBtn) loadUserSnapshotPresetBtn.click();
+        });
+    }
+    if (simpleJumpCashBtn) {
+        simpleJumpCashBtn.addEventListener("click", () => {
+            const hhPanel = document.querySelector(".household-panel");
+            if (hhPanel) {
+                hhPanel.classList.remove("hidden-by-view-mode");
+                const detailsEl = hhPanel.querySelector(".private-holdings-details");
+                if (detailsEl) detailsEl.open = true;
+                hhPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+        });
+    }
 
     // ── 9.2 本機持股快照基準載入與現金/股息/買賣異動快記 ──
     function renderLocalTxHistory() {
@@ -1708,6 +1918,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (granvilleStatusBadge) {
             granvilleStatusBadge.textContent = "⛔ 查無行情";
         }
+        if (simpleTrafficLight) simpleTrafficLight.textContent = "⛔";
+        if (simpleVerdictBanner) simpleVerdictBanner.className = "simple-verdict-banner verdict-red";
+        if (simpleDigestHeading) simpleDigestHeading.textContent = `查無標的 ${badTicker}，已暫停評估`;
+        if (simpleVerdictReason) simpleVerdictReason.textContent = errorMsg || "請確認股票代碼是否正確，或直接點選上方五大熱門標的。";
         if (granvilleChartInstance) {
             granvilleChartInstance.destroy();
             granvilleChartInstance = null;
@@ -2244,6 +2458,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function renderGranvilleTradeRiskBox(tp) {
         if (!granvilleTradeRiskBox || !tp) return;
+        latestTradePlanForSimple = tp;
+        updateSimpleDigestPanel();
         const stops = tp.stop_loss_methods || {};
         const s1 = stops.structure_stop || {};
         const s2 = stops.atr_stop || {};
@@ -2548,6 +2764,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const sync = gm.synchronization_check || {};
         const markets = gm.markets || {};
         const riskNotes = gm.cross_market_risk_notes_zh || [];
+        if (riskNotes.length > 0) {
+            latestGlobalSummaryForSimple = riskNotes[0];
+            updateSimpleDigestPanel();
+        }
 
         if (globalSyncBadge) {
             globalSyncBadge.textContent = sync.is_same_trading_date
@@ -2641,7 +2861,8 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // ── 初始啟動流程 ──
+    // ── 初始啟動流程 (預設開啟「簡易白話模式」，一鍵可切換完整專業模式) ──
+    switchDashboardViewMode("simple");
     loadPrivateConfigFromStorage();
     renderLocalTxHistory();
     loadTranchesState();
