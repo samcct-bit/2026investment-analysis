@@ -252,9 +252,11 @@ async def run_e2e():
             await page.wait_for_timeout(1200)
 
             hold_2330_val = await page.input_value("#hold2330")
+            hold_2308_val = await page.input_value("#hold2308")
             hold_0050_val = await page.input_value("#hold0050")
+            hold_006208_val = await page.input_value("#hold006208")
             hold_009816_val = await page.input_value("#hold009816")
-            assert hold_2330_val == "105" and hold_0050_val == "1550" and hold_009816_val == "4000"
+            assert hold_2330_val == "195" and hold_2308_val == "140" and hold_0050_val == "2800" and hold_006208_val == "350" and hold_009816_val == "11000"
 
             # 切回預設 MA200 並擷取葛蘭碧專區截圖
             await page.select_option("#granvilleMaSelect", "200")

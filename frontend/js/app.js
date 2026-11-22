@@ -1806,18 +1806,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (loadUserSnapshotPresetBtn) {
         loadUserSnapshotPresetBtn.addEventListener("click", () => {
-            hold2330.value = "105";
-            hold0050.value = "1550";
-            hold006208.value = "150";
-            hold009816.value = "4000";
-            hold2308.value = "10";
+            hold2330.value = "195";
+            hold2308.value = "140";
+            hold0050.value = "2800";
+            hold006208.value = "350";
+            hold009816.value = "11000";
             emergencyFloorInput.value = "450000";
             unsettledInput.value = "0";
             otherReservesInput.value = "0";
 
             // 依快照股票水位約 44.24% 與即時觀察清單市值動態推算參考現金（取整至千元，不硬編碼敏感數值）
             let eqVal = 0;
-            const snapShares = { "2330": 105, "0050": 1550, "006208": 150, "009816": 4000, "2308": 10 };
+            const snapShares = { "2330": 195, "2308": 140, "0050": 2800, "006208": 350, "009816": 11000 };
             (watchlistCache || []).forEach((w) => {
                 const sh = snapShares[w.code] || 0;
                 if (sh > 0 && Number.isFinite(Number(w.current_price))) {
@@ -1829,7 +1829,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             savePrivateConfigToStorage();
             if (localTxStatusNote) {
-                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:105, 0050:1550, 006208:150, 009816:4000, 2308:10) 並重算風控！";
+                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:195, 2308:140, 0050:2800, 006208:350, 009816:11000) 並重算風控！";
                 localTxStatusNote.style.color = "#34d399";
             }
             fetchAllocationCalculation();
