@@ -29,11 +29,12 @@ from .household_risk import (
 # 使用者提供之歷史持股快照基準（僅供前端一鍵載入或測試對照，非即時庫存，支援隨時於設定頁修改）
 DEFAULT_USER_PORTFOLIO_SNAPSHOT = {
     "holdings": {
-        "2330": 195,
-        "2308": 140,
-        "0050": 2800,
-        "006208": 350,
-        "009816": 11000,
+        "2330": 200,
+        "2308": 30,
+        "2454": 15,
+        "0050": 2000,
+        "006208": 250,
+        "009816": 16000,
     },
     "investment_horizon_years": 3,
     "margin_financing_used": False,

@@ -25,6 +25,15 @@ from app.core.granville_engine import (
     evaluate_granville_signals_timeline,
 )
 from app.core.granville_backtest import run_granville_full_backtest
+from app.core.adaptive_strategy_engine import evaluate_adaptive_strategy_timeline
+from app.core.walkforward_backtest import (
+    run_perturbation_check,
+    run_v8_walkforward_backtest,
+)
+from app.core.portfolio_risk_v8 import (
+    DEFAULT_TSMC_CONCENTRATION_WARNING_PCT,
+    evaluate_three_layer_risk_audit,
+)
 from app.core.trade_plan_risk import build_signal_trade_and_risk_plan
 from app.core.global_market_monitor import build_cross_market_dashboard
 from app.core.household_risk import (
@@ -85,7 +94,7 @@ async def security_headers_middleware(request: Request, call_next):
         "form-action 'self'"
     )
     # 涉及個人風險設定、試算與階段狀態之 API 一律禁止公開快取
-    if any(p in request.url.path for p in ("/allocation", "/exposure", "/tranches", "/granville/risk-check")):
+    if any(p in request.url.path for p in ("/allocation", "/exposure", "/tranches", "/granville/risk-check", "/v8/risk-audit")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     return response
 
@@ -680,6 +689,238 @@ def get_global_markets_monitor_api(force_refresh: bool = Query(False)):
         "success": True,
         "api_version": "6.0.0",
         "global_markets": dashboard,
+    }
+
+
+# ── V8.0 市場體制自適應買賣邏輯、滾動步進回測與三層風險檢核 API ───────────────
+class V8RiskAuditRequestBody(BaseModel):
+    ticker: str = Field(default="2330.TW")
+    entry_price: Optional[float] = Field(default=None, gt=0.0)
+    stop_loss_price: Optional[float] = Field(default=None, gt=0.0)
+    atr14: Optional[float] = Field(default=None, ge=0.0)
+    atr_stop_mult: float = Field(default=2.0, ge=0.5, le=10.0)
+    # 第一層：家庭 45 萬安全底線
+    confirmed_cash_twd: Optional[float] = Field(default=None)
+    cash_as_of_date: Optional[str] = Field(default="2026-11-05")
+    unsettled_commitments_twd: float = Field(default=0.0, ge=0.0)
+    other_reserves_twd: float = Field(default=0.0, ge=0.0)
+    emergency_fund_floor_twd: float = Field(default=450000.0, ge=0.0)
+    monthly_essential_expense_twd: float = Field(default=50000.0, ge=0.0)
+    total_investment_budget_cap_twd: float = Field(default=100000.0, ge=0.0)
+    requested_budget_twd: Optional[float] = Field(default=None, ge=0.0)
+    tranche_id: Optional[str] = Field(default=None)
+    # 第二層：ATR 風險預算動態倉位
+    portfolio_equity_twd: Optional[float] = Field(default=None, gt=0.0)
+    risk_per_trade_pct: float = Field(default=1.5, gt=0.0, le=20.0)
+    # 第三層：組合回撤熔斷與 2330 穿透集中度
+    current_drawdown_pct: Optional[float] = Field(default=None)
+    portfolio_peak_equity_twd: Optional[float] = Field(default=None, gt=0.0)
+    holdings: Optional[Dict[str, int]] = Field(default=None)
+    custom_prices: Optional[Dict[str, float]] = Field(default=None)
+    concentration_policy: Optional[Dict[str, float]] = Field(default=None)
+    tsmc_warning_threshold_pct: float = Field(default=DEFAULT_TSMC_CONCENTRATION_WARNING_PCT, gt=0.0, le=100.0)
+    fee_schedule: Optional[Dict[str, Any]] = Field(default=None)
+
+
+@app.get("/api/v1/v8/strategy/{ticker}")
+def get_v8_adaptive_strategy_api(
+    ticker: str = "2330.TW",
+    atr_stop_mult: float = Query(2.0, ge=0.5, le=10.0),
+    chandelier_activation_mult: float = Query(1.5, ge=0.5, le=10.0),
+    chandelier_trail_mult: float = Query(2.5, ge=0.5, le=10.0),
+    include_daily_signals: bool = Query(False),
+    force_refresh: bool = Query(False),
+):
+    try:
+        clean_ticker = validate_ticker_symbol(ticker)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error_code": "INVALID_TICKER", "message": str(e)})
+
+    raw = fetch_via_yahoo_api(clean_ticker, use_cache=not force_refresh, force_refresh=force_refresh, range_str="5y")
+    if not raw or not raw.get("records"):
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error_code": "STOCK_DATA_NOT_FOUND", "message": f"無法取得 {clean_ticker} 歷史序列"},
+        )
+
+    code = clean_ticker.replace(".TW", "").replace(".TWO", "")
+    name = STOCK_NAMES.get(code, code)
+    meta_info = STOCK_META.get(code, {"type": "etf" if code.startswith("00") else "stock"})
+
+    strategy = evaluate_adaptive_strategy_timeline(
+        records=raw["records"],
+        ticker_code=code,
+        asset_type=meta_info.get("type"),
+        atr_stop_mult=atr_stop_mult,
+        chandelier_activation_mult=chandelier_activation_mult,
+        chandelier_trail_mult=chandelier_trail_mult,
+    )
+    if not include_daily_signals:
+        strategy = {k: v for k, v in strategy.items() if k != "daily_signals"}
+        strategy["recent_signals"] = []
+    else:
+        strategy["recent_signals"] = strategy["daily_signals"][-60:]
+
+    provenance = build_provenance_envelope(
+        symbol=clean_ticker,
+        as_of_date=strategy["as_of_date"],
+        market_ts=raw.get("market_ts"),
+        fetched_at_ts=raw["fetched_at_ts"],
+        cached_at_ts=raw["cached_at_ts"],
+        cache_ttl_sec=STOCK_CACHE_TTL,
+        data_quality_status="OK",
+        is_meta_appended=raw.get("is_meta_appended", False),
+    )
+
+    return {
+        "success": True,
+        "api_version": "8.0.0",
+        "ticker": clean_ticker,
+        "code": code,
+        "name": name,
+        "provenance": provenance,
+        "strategy": strategy,
+    }
+
+
+@app.get("/api/v1/v8/walkforward/{ticker}")
+def get_v8_walkforward_api(
+    ticker: str = "2330.TW",
+    warmup_days: int = Query(252, ge=60, le=756),
+    test_days: int = Query(126, ge=20, le=504),
+    step_days: int = Query(126, ge=20, le=504),
+    atr_stop_mult: float = Query(2.0, ge=0.5, le=10.0),
+    slippage_bps: int = Query(10, ge=0, le=200),
+    min_commission_twd: int = Query(1, ge=1, le=100),
+    include_perturbation: bool = Query(True),
+    force_refresh: bool = Query(False),
+):
+    try:
+        clean_ticker = validate_ticker_symbol(ticker)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"success": False, "error_code": "INVALID_TICKER", "message": str(e)})
+
+    raw = fetch_via_yahoo_api(clean_ticker, use_cache=not force_refresh, force_refresh=force_refresh, range_str="5y")
+    if not raw or not raw.get("records"):
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error_code": "STOCK_DATA_NOT_FOUND", "message": f"無法取得 {clean_ticker} 歷史序列"},
+        )
+
+    code = clean_ticker.replace(".TW", "").replace(".TWO", "")
+    meta_info = STOCK_META.get(code, {"type": "etf" if code.startswith("00") else "stock"})
+    fs = {
+        **DEFAULT_FEE_SCHEDULE,
+        "slippage_bps": slippage_bps,
+        "min_commission_twd": min_commission_twd,
+    }
+
+    wf_report = run_v8_walkforward_backtest(
+        ticker_code=clean_ticker,
+        records=raw["records"],
+        asset_type=meta_info.get("type"),
+        warmup_days=warmup_days,
+        test_days=test_days,
+        step_days=step_days,
+        atr_stop_mult=atr_stop_mult,
+        fee_schedule=fs,
+    )
+
+    perturbation = None
+    if include_perturbation and wf_report.get("status") == "OK":
+        perturbation = run_perturbation_check(
+            ticker_code=clean_ticker,
+            records=raw["records"],
+            asset_type=meta_info.get("type"),
+            warmup_days=warmup_days,
+            test_days=test_days,
+            step_days=step_days,
+            fee_schedule=fs,
+        )
+
+    return {
+        "success": True,
+        "api_version": "8.0.0",
+        "walkforward": wf_report,
+        "perturbation_check": perturbation,
+    }
+
+
+@app.post("/api/v1/v8/risk-audit")
+def post_v8_risk_audit_api(body: V8RiskAuditRequestBody):
+    try:
+        clean_ticker = validate_ticker_symbol(body.ticker)
+    except ValueError as e:
+        raise AllocationValidationError("INVALID_TICKER", str(e), status_code=400)
+
+    code = clean_ticker.replace(".TW", "").replace(".TWO", "")
+    meta_info = STOCK_META.get(code, {"type": "etf" if code.startswith("00") else "stock"})
+
+    entry_price = body.entry_price
+    stop_loss_price = body.stop_loss_price
+    atr14 = body.atr14
+
+    if entry_price is None or (stop_loss_price is None and atr14 is None):
+        raw = fetch_via_yahoo_api(clean_ticker, use_cache=True, range_str="5y")
+        if not raw or not raw.get("records"):
+            raise AllocationValidationError("STOCK_DATA_NOT_FOUND", f"無法取得 {clean_ticker} 行情資料", status_code=404)
+        strat = evaluate_adaptive_strategy_timeline(
+            records=raw["records"],
+            ticker_code=code,
+            asset_type=meta_info.get("type"),
+            atr_stop_mult=body.atr_stop_mult,
+        )
+        if entry_price is None:
+            entry_price = float(strat["latest_price"])
+        if atr14 is None:
+            atr14 = strat["indicators"].get("atr14")
+        if stop_loss_price is None:
+            stop_loss_price = strat["exit_framework"].get("initial_hard_stop")
+
+    prices_map: Dict[str, float] = {}
+    if body.custom_prices:
+        prices_map = {k.replace(".TW", "").strip(): float(v) for k, v in body.custom_prices.items()}
+    prices_map[code] = float(entry_price)
+
+    if body.holdings:
+        for h_code in body.holdings:
+            c_clean = h_code.replace(".TW", "").strip()
+            if c_clean not in prices_map:
+                h_raw = fetch_via_yahoo_api(f"{c_clean}.TW", use_cache=True, range_str="6mo")
+                if h_raw and h_raw.get("records"):
+                    prices_map[c_clean] = float(h_raw["records"][-1]["Close"])
+
+    audit = evaluate_three_layer_risk_audit(
+        ticker_code=code,
+        entry_price=float(entry_price),
+        stop_loss_price=stop_loss_price,
+        atr14=atr14,
+        atr_stop_mult=body.atr_stop_mult,
+        asset_type=meta_info.get("type"),
+        confirmed_cash_twd=body.confirmed_cash_twd,
+        cash_as_of_date=body.cash_as_of_date,
+        unsettled_commitments_twd=body.unsettled_commitments_twd,
+        other_reserves_twd=body.other_reserves_twd,
+        emergency_fund_floor_twd=body.emergency_fund_floor_twd,
+        monthly_essential_expense_twd=body.monthly_essential_expense_twd,
+        total_investment_budget_cap_twd=body.total_investment_budget_cap_twd,
+        requested_budget_twd=body.requested_budget_twd,
+        tranche_id=body.tranche_id,
+        portfolio_equity_twd=body.portfolio_equity_twd,
+        risk_per_trade_pct=body.risk_per_trade_pct,
+        current_drawdown_pct=body.current_drawdown_pct,
+        portfolio_peak_equity_twd=body.portfolio_peak_equity_twd,
+        holdings=body.holdings,
+        all_prices_map=prices_map,
+        concentration_policy=body.concentration_policy,
+        tsmc_warning_threshold_pct=body.tsmc_warning_threshold_pct,
+        fee_schedule=body.fee_schedule,
+    )
+
+    return {
+        "success": True,
+        "api_version": "8.0.0",
+        "risk_audit": audit,
     }
 
 
