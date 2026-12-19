@@ -56,6 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const hold2330 = document.getElementById("hold2330");
     const hold2308 = document.getElementById("hold2308");
+    const hold2454 = document.getElementById("hold2454");
     const hold0050 = document.getElementById("hold0050");
     const hold006208 = document.getElementById("hold006208");
     const hold009816 = document.getElementById("hold009816");
@@ -166,6 +167,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (cfg.holdings) {
                 if (cfg.holdings["2330"] !== undefined) hold2330.value = cfg.holdings["2330"];
                 if (cfg.holdings["2308"] !== undefined) hold2308.value = cfg.holdings["2308"];
+                if (hold2454 && cfg.holdings["2454"] !== undefined) hold2454.value = cfg.holdings["2454"];
                 if (cfg.holdings["0050"] !== undefined) hold0050.value = cfg.holdings["0050"];
                 if (cfg.holdings["006208"] !== undefined) hold006208.value = cfg.holdings["006208"];
                 if (cfg.holdings["009816"] !== undefined) hold009816.value = cfg.holdings["009816"];
@@ -187,6 +189,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const pairs = [
             ["2330", hold2330.value],
             ["2308", hold2308.value],
+            ["2454", hold2454 ? hold2454.value : ""],
             ["0050", hold0050.value],
             ["006208", hold006208.value],
             ["009816", hold009816.value],
@@ -318,6 +321,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
             watchlistCache = result.watchlist || [];
             renderWatchlistCards(watchlistCache);
+            if (typeof updateSimpleHoldingsPnlStrip === "function") {
+                updateSimpleHoldingsPnlStrip();
+            }
 
             const item0050 = watchlistCache.find((x) => x.code === "0050" || x.ticker === "0050.TW");
             if (item0050) {
@@ -504,6 +510,9 @@ document.addEventListener("DOMContentLoaded", () => {
             fetchBacktestReport(data.ticker);
             if (typeof fetchGranvilleSuite === "function") {
                 fetchGranvilleSuite(data.ticker, forceRefresh);
+            }
+            if (typeof fetchV8QuantSuite === "function") {
+                fetchV8QuantSuite(data.ticker, forceRefresh);
             }
         } catch (err) {
             if (err.name === "AbortError") {
@@ -1464,6 +1473,7 @@ document.addEventListener("DOMContentLoaded", () => {
         emergencyFloorInput.value = "450000";
         hold2330.value = "";
         hold2308.value = "";
+        if (hold2454) hold2454.value = "";
         hold0050.value = "";
         hold006208.value = "";
         hold009816.value = "";
@@ -1604,6 +1614,10 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (globalMarketsSection) {
             globalMarketsSection.classList.toggle("hidden-by-view-mode", isSimple || mode === "classic");
+        }
+        const v8Sec = document.getElementById("v8QuantSection");
+        if (v8Sec) {
+            v8Sec.classList.toggle("hidden-by-view-mode", isSimple || mode === "classic");
         }
     }
 
@@ -1806,18 +1820,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (loadUserSnapshotPresetBtn) {
         loadUserSnapshotPresetBtn.addEventListener("click", () => {
-            hold2330.value = "195";
-            hold2308.value = "140";
-            hold0050.value = "2800";
-            hold006208.value = "350";
-            hold009816.value = "11000";
+            hold2330.value = "200";
+            hold2308.value = "30";
+            if (hold2454) hold2454.value = "15";
+            hold0050.value = "2000";
+            hold006208.value = "250";
+            hold009816.value = "16000";
             emergencyFloorInput.value = "450000";
             unsettledInput.value = "0";
             otherReservesInput.value = "0";
 
             // 依快照股票水位約 44.24% 與即時觀察清單市值動態推算參考現金（取整至千元，不硬編碼敏感數值）
             let eqVal = 0;
-            const snapShares = { "2330": 195, "2308": 140, "0050": 2800, "006208": 350, "009816": 11000 };
+            const snapShares = { "2330": 200, "2308": 30, "2454": 15, "0050": 2000, "006208": 250, "009816": 16000 };
             (watchlistCache || []).forEach((w) => {
                 const sh = snapShares[w.code] || 0;
                 if (sh > 0 && Number.isFinite(Number(w.current_price))) {
@@ -1829,12 +1844,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
             savePrivateConfigToStorage();
             if (localTxStatusNote) {
-                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:195, 2308:140, 0050:2800, 006208:350, 009816:11000) 並重算風控！";
+                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:200, 2308:30, 2454:15, 0050:2000, 006208:250, 009816:16000) 並重算風控！";
                 localTxStatusNote.style.color = "#34d399";
             }
             fetchAllocationCalculation();
+            if (typeof updateSimpleHoldingsPnlStrip === "function") {
+                updateSimpleHoldingsPnlStrip();
+            }
             if (isCurrentTickerValid) {
                 fetchGranvilleRiskCheck(activeTicker);
+                if (typeof fetchV8RiskAudit === "function") {
+                    fetchV8RiskAudit(activeTicker);
+                }
             }
         });
     }
@@ -1853,6 +1874,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 "006208": hold006208,
                 "009816": hold009816,
                 "2308": hold2308,
+                "2454": hold2454,
             };
             const targetHoldInput = holdInputMap[tCode];
             let curShares = targetHoldInput ? (Math.floor(Number(targetHoldInput.value) || 0)) : 0;
@@ -1915,6 +1937,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // ── 9.3 當標的無效時清除葛蘭碧狀態 ──
     function invalidateGranvilleState(badTicker, errorMsg) {
+        currentGranvilleReqId += 1;
+        if (currentGranvilleAbortCtrl) {
+            currentGranvilleAbortCtrl.abort();
+        }
         if (granvilleStatusBadge) {
             granvilleStatusBadge.textContent = "⛔ 查無行情";
         }
@@ -2858,6 +2884,306 @@ document.addEventListener("DOMContentLoaded", () => {
                     latestGranvilleSnapshot.granville
                 );
             }
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 10. V8.0 市場體制自適應買賣、多摺滾動步進回測與三層風控前端串接
+    // ═══════════════════════════════════════════════════════════════════════════
+    const simpleV8RegimeBadgeRow = document.getElementById("simpleV8RegimeBadgeRow");
+    const simpleHoldingsPnlStrip = document.getElementById("simpleHoldingsPnlStrip");
+    const v8StatusBadge = document.getElementById("v8StatusBadge");
+    const v8StrategyBox = document.getElementById("v8StrategyBox");
+    const v8RiskAuditBox = document.getElementById("v8RiskAuditBox");
+    const v8WalkforwardBox = document.getElementById("v8WalkforwardBox");
+    const v8RiskPctInput = document.getElementById("v8RiskPctInput");
+    const v8DrawdownInput = document.getElementById("v8DrawdownInput");
+    const v8TsmcLimitInput = document.getElementById("v8TsmcLimitInput");
+    const runV8RiskAuditBtn = document.getElementById("runV8RiskAuditBtn");
+
+    let latestV8Strategy = null;
+    let latestV8RiskAudit = null;
+
+    const DEFAULT_AVG_COST_MAP = {
+        "0050": 93.73,
+        "006208": 211.34,
+        "009816": 14.12,
+        "2308": 1123.33,
+        "2330": 2171.65,
+        "2454": 3780.0,
+    };
+
+    function updateSimpleHoldingsPnlStrip() {
+        if (!simpleHoldingsPnlStrip) return;
+        const cfg = getPrivateConfigFromInputs();
+        const hMap = cfg.holdings || {};
+        const priceByCode = {};
+        (watchlistCache || []).forEach((w) => {
+            if (w && w.code && Number.isFinite(Number(w.current_price))) {
+                priceByCode[w.code] = Number(w.current_price);
+            }
+        });
+
+        let totalCost = 0;
+        let totalMkt = 0;
+        let matchedCount = 0;
+        Object.keys(hMap).forEach((code) => {
+            const sh = Number(hMap[code] || 0);
+            const p = priceByCode[code];
+            const avgC = DEFAULT_AVG_COST_MAP[code];
+            if (sh > 0 && p > 0) {
+                totalMkt += sh * p;
+                if (avgC > 0) totalCost += sh * avgC;
+                matchedCount += 1;
+            }
+        });
+
+        if (matchedCount === 0) {
+            simpleHoldingsPnlStrip.innerHTML = `<span>💼 尚未設定持股明細或行情同步中（可點上方「一鍵載入我的參考持股與現金」）。</span>`;
+            return;
+        }
+        const pnl = totalCost > 0 ? totalMkt - totalCost : 0;
+        const pnlPct = totalCost > 0 ? (pnl / totalCost) * 100.0 : 0;
+        const pnlClass = pnl >= 0 ? "diff-positive" : "diff-negative";
+        const ddVal = pnlPct < 0 ? Math.abs(pnlPct) : 0;
+        if (v8DrawdownInput && totalCost > 0) {
+            v8DrawdownInput.value = ddVal.toFixed(2);
+        }
+
+        simpleHoldingsPnlStrip.innerHTML = `
+            <span>💼 <strong>目前 ${matchedCount} 檔持股即時估值：</strong>市值 <strong>$${formatIntTwd(totalMkt)}</strong>` +
+            (totalCost > 0 ? `｜參考成本 <strong>$${formatIntTwd(totalCost)}</strong>｜帳面損益 <strong class="${pnlClass}">${pnl >= 0 ? "+" : ""}$${formatIntTwd(pnl)} (${pnlPct >= 0 ? "+" : ""}${formatNumber(pnlPct, 2)}%)</strong>` : "") +
+            `</span>
+            <span style="font-size:12px; color:#94a3b8;">V8.0 組合回撤熔斷線：8% 警戒減半 / 15% 熔斷暫停</span>
+        `;
+    }
+
+    function updateSimpleV8Pills() {
+        if (!simpleV8RegimeBadgeRow) return;
+        const pills = [];
+        if (latestV8Strategy && latestV8Strategy.regime) {
+            const r = latestV8Strategy.regime;
+            const cls = r.current === "BULL_TREND" ? "pill-ok" : (r.current === "HIGH_VOL_CRISIS" || r.current === "BEAR_TREND" ? "pill-danger" : "pill-warn");
+            pills.push(`<span class="v8-mini-pill ${cls}">🤖 V8體制：${escapeHtml(r.label_zh || r.current)}</span>`);
+            if (latestV8Strategy.entry_signal) {
+                pills.push(`<span class="v8-mini-pill">🎯 V8訊號：${escapeHtml(latestV8Strategy.entry_signal.label_zh || latestV8Strategy.entry_signal.signal)}</span>`);
+            }
+        }
+        if (latestV8RiskAudit && latestV8RiskAudit.layer3_drawdown_and_concentration) {
+            const l3 = latestV8RiskAudit.layer3_drawdown_and_concentration;
+            const cb = l3.circuit_breaker || {};
+            const cbCls = cb.status === "NORMAL" ? "pill-ok" : (cb.status === "CIRCUIT_BREAKER_HALT" ? "pill-danger" : "pill-warn");
+            pills.push(`<span class="v8-mini-pill ${cbCls}">🛡️ 回撤護欄：${escapeHtml(cb.status || "NORMAL")} (${formatNumber(cb.drawdown_pct, 2)}%)</span>`);
+            if (l3.tsmc_2330_exposure) {
+                const tPct = l3.tsmc_2330_exposure.pct_of_equity_portfolio;
+                const tCls = l3.tsmc_concentration_alert ? "pill-warn" : "pill-ok";
+                pills.push(`<span class="v8-mini-pill ${tCls}">🔬 2330穿透：${formatNumber(tPct, 1)}%</span>`);
+            }
+        }
+        simpleV8RegimeBadgeRow.innerHTML = pills.join("");
+    }
+
+    async function fetchV8QuantSuite(ticker, forceRefresh = false) {
+        if (!v8StrategyBox) return;
+        try {
+            if (v8StatusBadge) v8StatusBadge.textContent = `${ticker} V8.0 運算中...`;
+            const resp = await fetch(`/api/v1/v8/strategy/${encodeURIComponent(ticker)}?force_refresh=${forceRefresh ? "true" : "false"}`);
+            const res = await resp.json();
+            if (resp.ok && res.success && res.strategy) {
+                latestV8Strategy = res.strategy;
+                renderV8StrategyBox(res.strategy);
+                updateSimpleV8Pills();
+            }
+        } catch (err) {
+            if (v8StrategyBox) v8StrategyBox.innerHTML = `<div class="error-banner-box">V8.0 策略引擎連線異常：${escapeHtml(err.message)}</div>`;
+        }
+
+        await fetchV8RiskAudit(ticker);
+        await fetchV8Walkforward(ticker, forceRefresh);
+    }
+
+    function renderV8StrategyBox(st) {
+        if (!v8StrategyBox || !st) return;
+        const reg = st.regime || {};
+        const sig = st.entry_signal || {};
+        const ex = st.exit_framework || {};
+        if (v8StatusBadge) {
+            v8StatusBadge.textContent = `${st.code}｜${reg.current || "--"}｜${sig.signal || "--"}`;
+        }
+        v8StrategyBox.innerHTML = `
+            <div class="v8-metrics-grid">
+                <div class="trade-subcard">
+                    <h4>🧭 市場體制分類 (Point-in-Time)</h4>
+                    <div style="font-size:14px; font-weight:700; color:#f8fafc;">${escapeHtml(reg.label_zh || reg.current)}</div>
+                    <div style="font-size:12px; color:#cbd5e1;">${escapeHtml(reg.rationale_zh || "")}</div>
+                    <div style="font-size:11.5px; color:#94a3b8;">ADX14: <code>${formatNumber(reg.adx14, 1)}</code>｜ATR%: <code>${formatNumber(reg.atr_pct, 2)}%</code>｜近20日回撤: <code>${formatNumber(reg.rolling_20d_drawdown_pct, 2)}%</code></div>
+                </div>
+                <div class="trade-subcard">
+                    <h4>🎯 多因子共振進場訊號</h4>
+                    <div style="font-size:14px; font-weight:700; color:#f8fafc;">${escapeHtml(sig.label_zh || sig.signal)}</div>
+                    <div style="font-size:12px; color:#cbd5e1;">${escapeHtml(sig.rationale_zh || "")}</div>
+                </div>
+                <div class="trade-subcard">
+                    <h4>🛑 三段式動態出場與 Chandelier 移動停利</h4>
+                    <div style="font-size:12px;">1. 初始硬性停損：<code>$${formatNumber(ex.initial_hard_stop, 2)}</code></div>
+                    <div style="font-size:12px;">2. Chandelier 啟動價 (+1.5x ATR)：<code>$${formatNumber(ex.chandelier_activation_price, 2)}</code></div>
+                    <div style="font-size:12px; color:#93c5fd;">3. ${escapeHtml(ex.etf_protection_note_zh || "")}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    async function fetchV8RiskAudit(ticker) {
+        if (!v8RiskAuditBox) return;
+        const cfg = getPrivateConfigFromInputs();
+        const riskPct = Math.max(0.1, Math.min(10.0, parseFloat(v8RiskPctInput ? v8RiskPctInput.value : "1.5") || 1.5));
+        const ddPct = Math.max(0.0, Math.min(90.0, parseFloat(v8DrawdownInput ? v8DrawdownInput.value : "0") || 0));
+        const tsmcLimit = Math.max(10.0, Math.min(100.0, parseFloat(v8TsmcLimitInput ? v8TsmcLimitInput.value : "50") || 50));
+        const plannedBudget = Number(budgetInput ? budgetInput.value : 15000) || 15000;
+
+        try {
+            const resp = await fetch("/api/v1/v8/risk-audit", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    ticker,
+                    confirmed_cash_twd: cfg.confirmed_cash_twd,
+                    cash_as_of_date: cfg.cash_as_of_date,
+                    unsettled_commitments_twd: cfg.unsettled_commitments_twd,
+                    other_reserves_twd: cfg.other_reserves_twd,
+                    emergency_fund_floor_twd: cfg.emergency_fund_floor_twd,
+                    requested_budget_twd: plannedBudget,
+                    risk_per_trade_pct: riskPct,
+                    current_drawdown_pct: ddPct,
+                    holdings: cfg.holdings,
+                    tsmc_warning_threshold_pct: tsmcLimit,
+                    fee_schedule: {
+                        min_commission_twd: cfg.min_commission_twd,
+                        slippage_bps: cfg.slippage_bps,
+                    },
+                }),
+            });
+            const res = await resp.json();
+            if (resp.ok && res.success && res.risk_audit) {
+                latestV8RiskAudit = res.risk_audit;
+                renderV8RiskAuditBox(res.risk_audit);
+                updateSimpleV8Pills();
+            }
+        } catch (err) {
+            if (v8RiskAuditBox) v8RiskAuditBox.innerHTML = `<div class="error-banner-box">V8.0 三層風控檢核異常：${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    function renderV8RiskAuditBox(ra) {
+        if (!v8RiskAuditBox || !ra) return;
+        const l1 = ra.layer1_household_gate || {};
+        const l2 = ra.layer2_atr_position_sizing || {};
+        const l3 = ra.layer3_drawdown_and_concentration || {};
+        const cb = l3.circuit_breaker || {};
+        const tsmc = l3.tsmc_2330_exposure;
+
+        const isOk = ra.overall_status === "APPROVED";
+        v8RiskAuditBox.innerHTML = `
+            <div class="alloc-summary-banner ${isOk ? "gate-alert-ok" : "gate-alert-warn"}" style="margin-bottom:12px;">
+                <div class="alloc-banner-top">
+                    <div>
+                        <h4>${escapeHtml(ra.summary_zh || "")}</h4>
+                        <p>最終約束層級：<code>${escapeHtml(ra.binding_constraint || "--")}</code>｜${escapeHtml(ra.no_auto_order_disclaimer_zh || "")}</p>
+                    </div>
+                    <div class="alloc-totals-box">
+                        <div><span>三層風控最終核准股數：</span><strong>${ra.approved_shares || 0} 股</strong></div>
+                        <div><span>核准買進總金額 (含費)：</span><strong style="color:#10b981;">$${formatIntTwd(ra.approved_budget_twd)}</strong></div>
+                        <div><span>單筆觸及停損最大預估損失：</span><strong style="color:#f87171;">$${formatIntTwd(ra.estimated_max_loss_twd)}</strong></div>
+                    </div>
+                </div>
+            </div>
+            <div class="v8-metrics-grid">
+                <div class="trade-subcard">
+                    <h4>① 第一層：家庭 45 萬底線</h4>
+                    <div style="font-size:12px;">狀態：<strong>${escapeHtml(l1.gate_status || "--")}</strong></div>
+                    <div style="font-size:12px;">現金底線上限股數：<code>${l1.cash_floor_max_shares || 0} 股</code>（額度 $${formatIntTwd(l1.cash_floor_allowable_budget_twd)}）</div>
+                </div>
+                <div class="trade-subcard">
+                    <h4>② 第二層：ATR 波動動態倉位</h4>
+                    <div style="font-size:12px;">單筆風險上限 (${formatNumber(l2.risk_per_trade_pct, 1)}%)：<code>$${formatIntTwd(l2.risk_budget_twd)}</code></div>
+                    <div style="font-size:12px;">每股風險距離：<code>$${formatNumber(l2.risk_per_share_twd, 2)}</code>｜波動預算股數：<code>${l2.atr_risk_budget_shares || 0} 股</code></div>
+                </div>
+                <div class="trade-subcard">
+                    <h4>③ 第三層：回撤熔斷與 2330 穿透</h4>
+                    <div style="font-size:12px;">${escapeHtml(cb.label_zh || "--")}</div>
+                    ${tsmc ? `<div style="font-size:12px; color:${l3.tsmc_concentration_alert ? "#fbbf24" : "#93c5fd"};">2330 穿透：<strong>$${formatIntTwd(tsmc.total_lookthrough_value_twd)}</strong>（占股票 ${formatNumber(tsmc.pct_of_equity_portfolio, 2)}%）</div>` : ""}
+                    ${l3.tsmc_concentration_warning_zh ? `<div class="rule-risk-tag">${escapeHtml(l3.tsmc_concentration_warning_zh)}</div>` : ""}
+                </div>
+            </div>
+        `;
+    }
+
+    async function fetchV8Walkforward(ticker, forceRefresh = false) {
+        if (!v8WalkforwardBox) return;
+        try {
+            const resp = await fetch(`/api/v1/v8/walkforward/${encodeURIComponent(ticker)}?include_perturbation=false&force_refresh=${forceRefresh ? "true" : "false"}`);
+            const res = await resp.json();
+            if (!resp.ok || !res.success || !res.walkforward) {
+                v8WalkforwardBox.innerHTML = `<div class="error-banner-box">無法載入 V8.0 多摺滾動步進回測</div>`;
+                return;
+            }
+            const wf = res.walkforward;
+            if (wf.status !== "OK") {
+                v8WalkforwardBox.innerHTML = `<div class="empty-holdings-hint">⚠️ ${escapeHtml(wf.message_zh || "樣本不足，不強行回測。")}</div>`;
+                return;
+            }
+            const m = wf.overall_oos_metrics || {};
+            const pert = res.perturbation_check && res.perturbation_check.sensitivity_summary ? res.perturbation_check.sensitivity_summary : null;
+            const foldRows = (wf.folds || []).map((f) => {
+                const fm = f.metrics || {};
+                return `
+                    <tr>
+                        <td><strong>Fold ${f.fold_id}</strong></td>
+                        <td>${escapeHtml(f.oos_period.start)} ~ ${escapeHtml(f.oos_period.end)}</td>
+                        <td style="text-align:right;">${fm.signal_count || 0} 次</td>
+                        <td style="text-align:right; color:${(fm.total_return_pct || 0) >= 0 ? "#10b981" : "#f87171"};">${formatNumber(fm.total_return_pct, 2)}%</td>
+                        <td style="text-align:right; color:#f87171;">${formatNumber(fm.max_drawdown_pct, 2)}%</td>
+                        <td style="text-align:right;">${formatNumber(fm.sharpe_ratio, 2)}</td>
+                        <td style="text-align:right;">${formatNumber(fm.buy_and_hold_return_pct, 2)}%</td>
+                    </tr>
+                `;
+            }).join("");
+
+            v8WalkforwardBox.innerHTML = `
+                <div class="backtest-meta-bar">
+                    <span>📊 全樣本外 OOS (${m.total_folds || 0} 摺)：報酬 <strong>${formatNumber(m.total_return_pct, 2)}%</strong> (CAGR ${formatNumber(m.cagr_pct, 2)}%)</span>
+                    <span>📉 MDD <strong>${formatNumber(m.max_drawdown_pct, 2)}%</strong>｜Sharpe <strong>${formatNumber(m.sharpe_ratio, 3)}</strong>｜Sortino <strong>${formatNumber(m.sortino_ratio, 3)}</strong>｜Calmar <strong>${formatNumber(m.calmar_ratio, 3)}</strong></span>
+                    <span>⚖️ 同期間 Buy &amp; Hold：<strong>${formatNumber(m.buy_and_hold_return_pct, 2)}%</strong></span>
+                </div>
+                <div class="table-scroll-wrap" style="margin-top:10px;">
+                    <table class="audit-table">
+                        <thead>
+                            <tr>
+                                <th>滾動摺次</th>
+                                <th>樣本外 (OOS) 區間</th>
+                                <th style="text-align:right;">交易次數</th>
+                                <th style="text-align:right;">OOS 報酬率</th>
+                                <th style="text-align:right;">最大回撤 (MDD)</th>
+                                <th style="text-align:right;">Sharpe (Rf=1.5%)</th>
+                                <th style="text-align:right;">同期 Buy &amp; Hold</th>
+                            </tr>
+                        </thead>
+                        <tbody>${foldRows}</tbody>
+                    </table>
+                </div>
+                <div class="backtest-honest-note">
+                    ${pert ? `🔬 <strong>參數穩健度 (ATR 1.5x/2.0x/2.5x)：</strong>${escapeHtml(pert.assessment_zh)}（報酬區間差 ${formatNumber(pert.return_spread_pct, 2)}%）<br>` : ""}
+                    ⚖️ ${escapeHtml(wf.execution_and_anti_leakage_spec ? wf.execution_and_anti_leakage_spec.overfitting_disclaimer_zh : "")}
+                </div>
+            `;
+        } catch (err) {
+            v8WalkforwardBox.innerHTML = `<div class="error-banner-box">V8.0 步進回測載入異常：${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    if (runV8RiskAuditBtn) {
+        runV8RiskAuditBtn.addEventListener("click", () => {
+            if (isCurrentTickerValid) fetchV8RiskAudit(activeTicker);
         });
     }
 

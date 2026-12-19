@@ -397,13 +397,13 @@ def compute_portfolio_lookthrough(
             if c not in underlying_map:
                 underlying_map[c] = {
                     "code": c,
-                    "name": "台積電" if c == "2330" else ("台達電" if c == "2308" else c),
+                    "name": {"2330": "台積電", "2308": "台達電", "2454": "聯發科"}.get(c, c),
                     "direct_value_twd": 0.0,
                     "via_etf_value_twd": 0.0,
                     "etf_contributions": {},
                 }
             underlying_map[c]["direct_value_twd"] += val
-            if c == "2330":
+            if c in ("2330", "2454"):
                 sector_map["半導體業"] += val
             elif c == "2308":
                 sector_map["電子零組件與其他電子"] += val

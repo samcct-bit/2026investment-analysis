@@ -1835,3 +1835,69 @@ code {
     cursor: pointer;
     flex-shrink: 0;
 }
+
+
+/* ─────────────────────────────────────────────────────────────────
+   11. V8.0 ADAPTIVE STRATEGY, WALK-FORWARD & 6-HOLDINGS PNL STRIP
+───────────────────────────────────────────────────────────────── */
+.simple-v8-pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.v8-mini-pill {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 20px;
+    background: rgba(59, 130, 246, 0.18);
+    border: 1px solid rgba(59, 130, 246, 0.4);
+    color: #bfdbfe;
+}
+
+.v8-mini-pill.pill-warn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+}
+
+.v8-mini-pill.pill-danger {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fecaca;
+}
+
+.v8-mini-pill.pill-ok {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #a7f3d0;
+}
+
+.simple-pnl-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    font-size: 13px;
+    color: #cbd5e1;
+    overflow-wrap: anywhere;
+}
+
+.v8-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+@media (max-width: 480px) {
+    .v8-metrics-grid {
+        grid-template-columns: 1fr;
+    }
+}

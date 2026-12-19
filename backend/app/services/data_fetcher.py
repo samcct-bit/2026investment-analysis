@@ -27,7 +27,7 @@ from app.core.scoring import (
     compute_sentiment_breakdown,
 )
 
-DEFAULT_WATCHLIST = ["2330.TW", "2308.TW", "0050.TW", "006208.TW", "009816.TW"]
+DEFAULT_WATCHLIST = ["2330.TW", "2308.TW", "2454.TW", "0050.TW", "006208.TW", "009816.TW"]
 
 STOCK_NAMES: Dict[str, str] = {
     "2330": "台積電",
@@ -62,6 +62,13 @@ STOCK_META: Dict[str, Dict[str, str]] = {
         "type": "stock",
         "sector": "電子零組件業",
         "desc": "臺灣證券交易所上市普通股（代碼 2308）。同時為三檔市值型 ETF 前十大成分股（權重約 2.34%~2.47%）。",
+    },
+    "2454": {
+        "category": "上市個股",
+        "tag": "IC 設計與 AI 晶片",
+        "type": "stock",
+        "sector": "半導體業",
+        "desc": "臺灣證券交易所上市普通股（代碼 2454 聯發科）。同時為 0050、006208、009816 前三大權重成分股，加碼前須留意與台積電合計之半導體產業集中度。",
     },
     "0050": {
         "category": "市值型 ETF",
