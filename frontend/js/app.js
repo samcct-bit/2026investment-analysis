@@ -56,6 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const hold2330 = document.getElementById("hold2330");
     const hold2308 = document.getElementById("hold2308");
+    const hold2383 = document.getElementById("hold2383");
     const hold2454 = document.getElementById("hold2454");
     const hold0050 = document.getElementById("hold0050");
     const hold006208 = document.getElementById("hold006208");
@@ -167,6 +168,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (cfg.holdings) {
                 if (cfg.holdings["2330"] !== undefined) hold2330.value = cfg.holdings["2330"];
                 if (cfg.holdings["2308"] !== undefined) hold2308.value = cfg.holdings["2308"];
+                if (hold2383 && cfg.holdings["2383"] !== undefined) hold2383.value = cfg.holdings["2383"];
                 if (hold2454 && cfg.holdings["2454"] !== undefined) hold2454.value = cfg.holdings["2454"];
                 if (cfg.holdings["0050"] !== undefined) hold0050.value = cfg.holdings["0050"];
                 if (cfg.holdings["006208"] !== undefined) hold006208.value = cfg.holdings["006208"];
@@ -189,6 +191,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const pairs = [
             ["2330", hold2330.value],
             ["2308", hold2308.value],
+            ["2383", hold2383 ? hold2383.value : ""],
             ["2454", hold2454 ? hold2454.value : ""],
             ["0050", hold0050.value],
             ["006208", hold006208.value],
@@ -1473,6 +1476,7 @@ document.addEventListener("DOMContentLoaded", () => {
         emergencyFloorInput.value = "450000";
         hold2330.value = "";
         hold2308.value = "";
+        if (hold2383) hold2383.value = "";
         if (hold2454) hold2454.value = "";
         hold0050.value = "";
         hold006208.value = "";
@@ -1820,19 +1824,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (loadUserSnapshotPresetBtn) {
         loadUserSnapshotPresetBtn.addEventListener("click", () => {
-            hold2330.value = "200";
+            hold2330.value = "120";
             hold2308.value = "30";
+            if (hold2383) hold2383.value = "10";
             if (hold2454) hold2454.value = "15";
-            hold0050.value = "2000";
-            hold006208.value = "250";
-            hold009816.value = "16000";
+            hold0050.value = "1200";
+            hold006208.value = "150";
+            hold009816.value = "19000";
             emergencyFloorInput.value = "450000";
             unsettledInput.value = "0";
             otherReservesInput.value = "0";
 
             // 依快照股票水位約 44.24% 與即時觀察清單市值動態推算參考現金（取整至千元，不硬編碼敏感數值）
             let eqVal = 0;
-            const snapShares = { "2330": 200, "2308": 30, "2454": 15, "0050": 2000, "006208": 250, "009816": 16000 };
+            const snapShares = { "2330": 120, "2308": 30, "2383": 10, "2454": 15, "0050": 1200, "006208": 150, "009816": 19000 };
             (watchlistCache || []).forEach((w) => {
                 const sh = snapShares[w.code] || 0;
                 if (sh > 0 && Number.isFinite(Number(w.current_price))) {
@@ -1844,7 +1849,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             savePrivateConfigToStorage();
             if (localTxStatusNote) {
-                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:200, 2308:30, 2454:15, 0050:2000, 006208:250, 009816:16000) 並重算風控！";
+                localTxStatusNote.textContent = "✅ 已載入歷史持股快照基準 (2330:120, 2308:30, 2383:10, 2454:15, 0050:1200, 006208:150, 009816:19000) 並重算風控！";
                 localTxStatusNote.style.color = "#34d399";
             }
             fetchAllocationCalculation();
@@ -1874,6 +1879,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 "006208": hold006208,
                 "009816": hold009816,
                 "2308": hold2308,
+                "2383": hold2383,
                 "2454": hold2454,
             };
             const targetHoldInput = holdInputMap[tCode];
@@ -2905,12 +2911,13 @@ document.addEventListener("DOMContentLoaded", () => {
     let latestV8RiskAudit = null;
 
     const DEFAULT_AVG_COST_MAP = {
-        "0050": 93.73,
-        "006208": 211.34,
-        "009816": 14.12,
-        "2308": 1123.33,
-        "2330": 2171.65,
-        "2454": 3780.0,
+        "0050": 93.03,
+        "006208": 207.7,
+        "009816": 14.05,
+        "2308": 1129.9,
+        "2330": 2163.58,
+        "2383": 3585.85,
+        "2454": 3802.11,
     };
 
     function updateSimpleHoldingsPnlStrip() {

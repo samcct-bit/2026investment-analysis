@@ -397,7 +397,7 @@ def compute_portfolio_lookthrough(
             if c not in underlying_map:
                 underlying_map[c] = {
                     "code": c,
-                    "name": {"2330": "台積電", "2308": "台達電", "2454": "聯發科"}.get(c, c),
+                    "name": {"2330": "台積電", "2308": "台達電", "2383": "台光電", "2454": "聯發科"}.get(c, c),
                     "direct_value_twd": 0.0,
                     "via_etf_value_twd": 0.0,
                     "etf_contributions": {},

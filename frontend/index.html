@@ -26,7 +26,7 @@
                 <div class="brand-icon" aria-hidden="true">🧭</div>
                 <div class="brand-text">
                     <h1>台股投資研究與家庭風險輔助工具 <span class="version-pill">V8.0 白話＋三層風控</span></h1>
-                    <p class="subtitle">六大預設觀察標的 (2330 / 2308 / 2454 / 0050 / 006208 / 009816) ｜ 資料來源追溯 ｜ 家庭現金底線保護 ｜ ETF 穿透曝險</p>
+                    <p class="subtitle">七大預設觀察標的 (2330 / 2308 / 2383 / 2454 / 0050 / 006208 / 009816) ｜ 資料來源追溯 ｜ 家庭現金底線保護 ｜ ETF 穿透曝險</p>
                 </div>
             </div>
             <div class="header-search" role="search">
@@ -88,14 +88,14 @@
             <section class="panel watchlist-panel glass" aria-labelledby="watchlistHeading">
                 <div class="panel-header watchlist-header">
                     <div>
-                        <h2 id="watchlistHeading" class="section-title">🎯 六大預設觀察標的總覽 <span class="watchlist-hint">（支援滑鼠點擊或鍵盤 Tab + Enter 切換深度分析與試算）</span></h2>
+                        <h2 id="watchlistHeading" class="section-title">🎯 七大預設觀察標的總覽 <span class="watchlist-hint">（支援滑鼠點擊或鍵盤 Tab + Enter 切換深度分析與試算）</span></h2>
                     </div>
                     <span class="badge" id="watchlistUpdateBadge">同步中...</span>
                 </div>
                 <div class="watchlist-grid" id="watchlistGrid" role="listbox" aria-label="五大預設觀察標的清單">
                     <div class="loading-spinner">
                         <div class="spinner"></div>
-                        <span>正在載入 2330、2308、2454、0050、006208、009816 行情與品質檢核…</span>
+                        <span>正在載入 2330、2308、2383、2454、0050、006208、009816 行情與品質檢核…</span>
                     </div>
                 </div>
             </section>
@@ -157,7 +157,7 @@
 
                 <!-- 6檔持股即時市值與損益快覽條 -->
                 <div id="simpleHoldingsPnlStrip" class="simple-pnl-strip">
-                    <span>💼 正在依最新收盤價估算 6 檔持股（0050 / 006208 / 009816 / 2308 / 2330 / 2454）即時市值與損益...</span>
+                    <span>💼 正在依最新收盤價估算 7 檔持股（0050 / 006208 / 009816 / 2308 / 2330 / 2383 / 2454）即時市值與損益...</span>
                 </div>
 
                 <!-- 30秒白話名詞小抄 -->
@@ -235,11 +235,15 @@
                             <div class="hh-form-grid" style="margin-top: 12px;">
                                 <div class="calc-field">
                                     <label for="hold2330">2330 台積電 持股數</label>
-                                    <input type="number" id="hold2330" value="200" placeholder="200" min="0" step="1">
+                                    <input type="number" id="hold2330" value="120" placeholder="120" min="0" step="1">
                                 </div>
                                 <div class="calc-field">
                                     <label for="hold2308">2308 台達電 持股數</label>
                                     <input type="number" id="hold2308" value="30" placeholder="30" min="0" step="1">
+                                </div>
+                                <div class="calc-field">
+                                    <label for="hold2383">2383 台光電 持股數</label>
+                                    <input type="number" id="hold2383" value="10" placeholder="10" min="0" step="1">
                                 </div>
                                 <div class="calc-field">
                                     <label for="hold2454">2454 聯發科 持股數</label>
@@ -247,15 +251,15 @@
                                 </div>
                                 <div class="calc-field">
                                     <label for="hold0050">0050 元大台灣50 持股數</label>
-                                    <input type="number" id="hold0050" value="2000" placeholder="2000" min="0" step="1">
+                                    <input type="number" id="hold0050" value="1200" placeholder="1200" min="0" step="1">
                                 </div>
                                 <div class="calc-field">
                                     <label for="hold006208">006208 富邦台50 持股數</label>
-                                    <input type="number" id="hold006208" value="250" placeholder="250" min="0" step="1">
+                                    <input type="number" id="hold006208" value="150" placeholder="150" min="0" step="1">
                                 </div>
                                 <div class="calc-field">
                                     <label for="hold009816">009816 凱基TOP50 持股數</label>
-                                    <input type="number" id="hold009816" value="16000" placeholder="16000" min="0" step="1">
+                                    <input type="number" id="hold009816" value="19000" placeholder="19000" min="0" step="1">
                                 </div>
                                 <div class="calc-field">
                                     <label for="roundingModeSelect">市值取整規則</label>
@@ -298,6 +302,7 @@
                                             <option value="006208">006208 富邦台50</option>
                                             <option value="009816">009816 凱基TOP50</option>
                                             <option value="2308">2308 台達電</option>
+                                            <option value="2383">2383 台光電</option>
                                             <option value="2454">2454 聯發科</option>
                                         </select>
                                     </div>

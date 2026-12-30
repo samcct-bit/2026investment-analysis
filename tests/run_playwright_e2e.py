@@ -254,18 +254,20 @@ async def run_e2e():
 
             hold_2330_val = await page.input_value("#hold2330")
             hold_2308_val = await page.input_value("#hold2308")
+            hold_2383_val = await page.input_value("#hold2383")
             hold_2454_val = await page.input_value("#hold2454")
             hold_0050_val = await page.input_value("#hold0050")
             hold_006208_val = await page.input_value("#hold006208")
             hold_009816_val = await page.input_value("#hold009816")
             assert (
-                hold_2330_val == "200"
+                hold_2330_val == "120"
                 and hold_2308_val == "30"
+                and hold_2383_val == "10"
                 and hold_2454_val == "15"
-                and hold_0050_val == "2000"
-                and hold_006208_val == "250"
-                and hold_009816_val == "16000"
-            ), f"Unexpected preset values: {hold_2330_val}, {hold_2308_val}, {hold_2454_val}, {hold_0050_val}, {hold_006208_val}, {hold_009816_val}"
+                and hold_0050_val == "1200"
+                and hold_006208_val == "150"
+                and hold_009816_val == "19000"
+            ), f"Unexpected preset values: {hold_2330_val}, {hold_2308_val}, {hold_2383_val}, {hold_2454_val}, {hold_0050_val}, {hold_006208_val}, {hold_009816_val}"
             assert await page.locator("#v8QuantSection").is_visible()
 
             # 切回預設 MA200 並擷取葛蘭碧專區截圖

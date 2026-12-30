@@ -27,7 +27,7 @@ from app.core.scoring import (
     compute_sentiment_breakdown,
 )
 
-DEFAULT_WATCHLIST = ["2330.TW", "2308.TW", "2454.TW", "0050.TW", "006208.TW", "009816.TW"]
+DEFAULT_WATCHLIST = ["2330.TW", "2308.TW", "2383.TW", "2454.TW", "0050.TW", "006208.TW", "009816.TW"]
 
 STOCK_NAMES: Dict[str, str] = {
     "2330": "台積電",
@@ -35,6 +35,7 @@ STOCK_NAMES: Dict[str, str] = {
     "0050": "元大台灣50",
     "006208": "富邦台50",
     "009816": "凱基台灣TOP50",
+    "2383": "台光電",
     "2454": "聯發科",
     "2317": "鴻海",
     "2412": "中華電",
@@ -62,6 +63,13 @@ STOCK_META: Dict[str, Dict[str, str]] = {
         "type": "stock",
         "sector": "電子零組件業",
         "desc": "臺灣證券交易所上市普通股（代碼 2308）。同時為三檔市值型 ETF 前十大成分股（權重約 2.34%~2.47%）。",
+    },
+    "2383": {
+        "category": "上市個股",
+        "tag": "AI 伺服器銅箔基板",
+        "type": "stock",
+        "sector": "電子零組件業",
+        "desc": "臺灣證券交易所上市普通股（代碼 2383 台光電），全球高階無鹵銅箔基板 (CCL) 與 AI 伺服器材料領導廠商，波動度高於市值型 ETF，建議嚴格執行 V8.0 ATR 動態倉位與防守停損。",
     },
     "2454": {
         "category": "上市個股",
