@@ -1,14 +1,31 @@
-name: 台股六檔盤前 LINE 早報 (週一至五 08:30)
+name: 台股盤前 LINE 早報（外部排程＋自動補送）
 
 on:
   schedule:
-    # 台北時間 (UTC+8) 週一至週五 08:30 = UTC 00:30
-    - cron: '30 0 * * 1-5'
+    # GitHub 原生排程保留為備援：UTC 00:30/35/45/55 = 台北 08:30/35/45/55
+    - cron: '30,35,45,55 0 * * 1-5'
+    # 09:05 未受理才發延遲警示；若已受理，同一 LINE retry key 自動去重。
+    - cron: '5 1 * * 1-5'
   workflow_dispatch:
-    # 允許於 GitHub Actions 頁面隨時手動觸發測試
+    inputs:
+      mode:
+        description: 'check = 不發送（安全測試）；send = 依實際時段推播（外部排程使用）'
+        required: true
+        type: choice
+        default: check
+        options:
+          - check
+          - send
 
 permissions:
   contents: read
+  actions: read
+
+# check 與 send 分開；多個來源同時送出時序列化。
+# 即使流程取消/重新觸發，LINE 的同日 retry key 仍是最終防重複保障。
+concurrency:
+  group: morning-line-briefing-${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'check' && 'check' || 'send' }}
+  cancel-in-progress: false
 
 jobs:
   send-morning-briefing:
@@ -17,21 +34,38 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests tzdata
-
-      - name: Generate morning briefing and push to LINE
+        run: python -m pip install requests tzdata
+      - name: Offline delivery safeguards tests
+        run: python -m unittest discover -s tests -p test_briefing_delivery.py -v
+      - name: Check schedule without sending
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'check'
+        run: python scripts/morning_briefing.py --check
+      - name: Generate briefing and push to LINE
+        if: github.event_name == 'schedule' || inputs.mode == 'send'
         env:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           HOLDINGS_JSON: ${{ secrets.HOLDINGS_JSON }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          python scripts/morning_briefing.py --push-line
+          # 若任務跨日才取得 runner，避免昨日排程誤發今日早報。
+          expected_date="$(python - <<'PYDATE'
+          import json, os
+          from datetime import datetime
+          from urllib.request import Request, urlopen
+          from zoneinfo import ZoneInfo
+          url = f"https://api.github.com/repos/{os.environ['REPOSITORY']}/actions/runs/{os.environ['RUN_ID']}"
+          req = Request(url, headers={"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"], "Accept": "application/vnd.github+json"})
+          with urlopen(req, timeout=10) as response:
+              created = json.load(response)["created_at"]
+          print(datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Taipei")).date().isoformat())
+          PYDATE
+          )"
+          python scripts/morning_briefing.py --push-line --expected-date "$expected_date"

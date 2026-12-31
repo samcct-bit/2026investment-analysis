@@ -65,3 +65,10 @@
 python -m uvicorn app.main:app --app-dir backend --reload --port 8000
 ```
 瀏覽器開啟：`http://127.0.0.1:8000` 即可使用完整儀表板！
+
+---
+
+## LINE 股票盤前早報（外部主排程與自動補送）
+
+設定外部排程、GitHub 原生備援與 LINE 單日防重複機制，請參閱
+[LINE 股票早報可靠投遞設定指南](docs/LINE_MORNING_BRIEFING_SETUP.md)。

@@ -10,9 +10,11 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
-import requests
+from briefing_delivery import run_delivery, window, local_now
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BACKEND_DIR = os.path.join(ROOT_DIR, "backend")
@@ -125,7 +127,7 @@ def _compute_reference_prices(
     return action, buy_note, sell_note, stop_ref, trim_ref
 
 
-def build_briefing_payload() -> tuple[str, str]:
+def build_briefing_payload(*, strict: bool = False) -> tuple[str, str]:
     """同時產出 (Markdown 完整報表, LINE 手機易讀精簡訊息)。"""
     now_tw = datetime.now(TZ_TAIPEI)
     date_str = now_tw.strftime("%Y-%m-%d")
@@ -133,6 +135,8 @@ def build_briefing_payload() -> tuple[str, str]:
 
     holdings_list, is_from_secret = load_holdings_from_env()
     count_n = len(holdings_list)
+    if strict and not is_from_secret:
+        raise ValueError("HOLDINGS_JSON 未設定或無有效持股")
 
     gm = build_cross_market_dashboard(
         fetch_yahoo_fn=fetch_via_yahoo_api,
@@ -158,11 +162,18 @@ def build_briefing_payload() -> tuple[str, str]:
             raw = fetch_via_yahoo_api(tk, use_cache=False, force_refresh=True, range_str="5y")
 
         if not raw or not raw.get("records"):
+            if strict:
+                raise ValueError("至少一個標的缺少收盤資料，待下一次補送")
             rows_md.append(f"| `{code}` {item['name']} | 資料暫缺 | -- | ⚠️ 暫無報價 | -- | -- |")
             line_blocks.append(f"• {code} {item['name']}：⚠️ 暫無報價")
             continue
 
         recs = raw["records"]
+        if strict:
+            # 盤前只採用早於當地今日的完成交易日資料。
+            recs = [r for r in recs if str(r.get("Date", ""))[:10] < date_str and r.get("Date")]
+            if not recs:
+                raise ValueError("缺少已完成交易日資料")
         last_close = float(recs[-1]["Close"])
         as_of = recs[-1]["Date"]
 
@@ -265,44 +276,41 @@ def build_briefing_payload() -> tuple[str, str]:
     return md, line_text
 
 
-def send_line_push_message(text: str) -> tuple[bool, str]:
-    """透過官方 LINE Messaging API 推播文字訊息至指定 User ID。"""
-    token = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
-    user_id = (os.environ.get("LINE_USER_ID") or "").strip()
-    if not token or not user_id:
-        return False, "未設定環境變數 LINE_CHANNEL_ACCESS_TOKEN 或 LINE_USER_ID，略過 LINE 推播。"
-
-    url = "https://api.line.me/v2/bot/message/push"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {token}",
-    }
-    payload = {
-        "to": user_id,
-        "messages": [{"type": "text", "text": text}],
-    }
-    try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=15)
-        if resp.status_code == 200:
-            return True, "LINE Messaging API 推播成功 (HTTP 200)"
-        return False, f"LINE 推播失敗 (HTTP {resp.status_code}): {resp.text[:200]}"
-    except Exception as exc:
-        return False, f"LINE 推播連線異常: {exc}"
-
-
-if __name__ == "__main__":
+def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    parser = argparse.ArgumentParser(description="台股持股盤前早報產生器 (動態讀取 HOLDINGS_JSON)")
-    parser.add_argument("--push-line", action="store_true", help="產出早報後透過 LINE Messaging API 推播至手機")
+    parser = argparse.ArgumentParser(description="台股持股盤前早報產生器")
+    parser.add_argument("--push-line", action="store_true", help="在台北時間投遞時段安全推播 LINE（同日冪等）")
+    parser.add_argument("--check", action="store_true", help="唯讀檢查排程時段，不讀持股、不呼叫 LINE")
+    parser.add_argument("--expected-date", type=date.fromisoformat, help="預期台北日期，跨日的排程不發送")
     args = parser.parse_args()
 
-    md_report, line_msg = build_briefing_payload()
-    print(md_report)
+    if args.check:
+        print(f"[BRIEFING_CHECK] {window(local_now())}; 未呼叫市場資料或 LINE")
+        return 0
 
-    if args.push_line:
-        ok, status_msg = send_line_push_message(line_msg)
-        print(f"\n[LINE_PUSH] {status_msg}")
-        if not ok:
-            sys.exit(1)
+    if not args.push_line:
+        # 僅限本機閱讀；公開 GitHub Actions 不使用這個模式。
+        md_report, _ = build_briefing_payload()
+        print(md_report)
+        return 0
+
+    def private_message() -> str:
+        # 第三方/上游函式可能印出私人標的或例外內容。在公開流程只輸出狀態碼。
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            _, text = build_briefing_payload(strict=True)
+        return text
+
+    ok, status = run_delivery(
+        token=(os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip(),
+        user_id=(os.environ.get("LINE_USER_ID") or "").strip(),
+        build_message=private_message,
+        expected_day=args.expected_date,
+    )
+    print(f"[LINE_PUSH] {status}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
